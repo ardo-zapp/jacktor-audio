@@ -24,7 +24,7 @@ All notable changes to the Jacktor Audio Smart Amplifier Ecosystem project are d
 - **High-Speed Auto-Discovery Engine Optimization (`tools/discover.py`)**:
   - Streamlined socket verification timeouts (0.25s – 0.5s) to eliminate LAN stalls during IP collision, achieving discovery resolution in under 360ms.
 - **License & Architecture Documentation Updates**:
-  - Updated root `LICENSE` and subsystem documentation across all modules to reflect first-party CC BY-NC-SA 4.0 authorship, custom kernel GPL-2.0 distribution, and typography licensing.
+  - Updated root `LICENSE` and subsystem documentation across all modules to reflect first-party GNU GPLv3 (GPL-3.0-or-later) authorship, custom kernel GPL-2.0-or-later distribution, and typography licensing.
 
 ---
 

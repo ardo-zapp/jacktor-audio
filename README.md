@@ -296,7 +296,7 @@ python3 tools/sync_module.py --busybox
 ---
 
 ## 10. License
-* **Core Ecosystem, Firmware & Native Android Binaries (`amp-status`, `aplay`, `audio-test`, `clear`, `esputil`, `jacktor-api`, `jacktor-motd`, `otg-trigger`, `serial-bridge`)**: [Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International (CC BY-NC-SA 4.0)](LICENSE) — Authored or adapted by Ardo Zapp. (`esputil` adapted from `cpq/esputil` by Cesanta Software Limited under MIT sublicensing).
+* **Core Ecosystem, Firmware & Native Android Binaries (`amp-status`, `aplay`, `audio-test`, `clear`, `esputil`, `jacktor-api`, `jacktor-motd`, `otg-trigger`, `serial-bridge`)**: **GNU General Public License v3.0 or later (GPL-3.0-or-later)** — Authored or adapted by Ardo Zapp. (`esputil` adapted from `cpq/esputil` by Cesanta Software Limited under the MIT License; the adaptation is licensed under GPL-3.0-or-later).
 * **KernelPatch Driver (`usb-serial.kpm`)**: Authored by Ardo Zapp under **GNU General Public License v2.0 or later (GPL-2.0-or-later)** for Linux kernel compliance.
 * **Ported Third-Party Utilities (`socat`, `busybox`)**: `socat` originally authored by Gerhard Rieger and contributors ([`dest-unreach.org`](http://www.dest-unreach.org/socat/)), ported and compiled for standalone AArch64 Musl static target by Ardo Zapp under **GNU General Public License v2.0 (GPL-2.0-only)**. `busybox` subject to GPL-2.0-only by upstream authors (see [LICENSE](LICENSE) and [`panel/realme-bengal/bin/README.md`](panel/realme-bengal/bin/README.md)).
 * **Copyright**: © 2026 Ardo Zapp & Jacktor Audio Team.

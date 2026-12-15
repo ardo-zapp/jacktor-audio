@@ -2,7 +2,7 @@
 
 This directory contains modular translation files for the Jacktor Audio Framework Webroot and Android Panel.
 
-## Adding a New Language / Menambahkan Bahasa Baru
+## Adding a New Language
 
 To add a new language, simply create a new `.json` file in this folder (e.g., `ja.json`, `de.json`, `es.json`, `ru.json`).
 **No coding or HTML modifications required!** The system automatically detects the new file and immediately lists it in the language selector dropdown on both the Dashboard and the Login screen.

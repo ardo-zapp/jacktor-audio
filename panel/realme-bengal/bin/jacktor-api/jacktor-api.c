@@ -1,8 +1,8 @@
 /*
  * Jacktor Audio Framework - High-Performance Native API Service & CGI Engine
  *
- * Copyright (C) 2026 Ardo Zapp. All rights reserved.
- * Licensed under Creative Commons Attribution-NonCommercial-ShareAlike 4.0 (CC BY-NC-SA 4.0).
+ * Copyright (C) 2026 Ardo Zapp.
+ * Licensed under GNU General Public License v3.0 or later (GPL-3.0-or-later).
  *
  * Direct Kernel/Procfs/Sysfs Access, Fast POSIX Direct Reading,
  * Native BSD Socket IPC to Serial-Bridge (TCP 127.0.0.1:7777 / Unix Domain Socket),

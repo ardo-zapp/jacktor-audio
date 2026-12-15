@@ -3,7 +3,7 @@
 //
 // Modifications, AArch64 Musl Port & Jacktor Audio Framework Integration:
 // Copyright (c) 2026 Ardo Zapp
-// Licensed under Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International (CC BY-NC-SA 4.0).
+// Licensed under GNU General Public License v3.0 or later (GPL-3.0-or-later).
 
 #include <ctype.h>
 #include <dirent.h>
