@@ -36,3 +36,5 @@ void handleCmdBtContinue(cJSON *item);
 void handleCmdGetStats(cJSON *item);
 void handleCmdDeviceInfo(cJSON *item);
 void handleCmdPing(cJSON *item);
+
+void commsHandlersTick();

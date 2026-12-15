@@ -98,21 +98,17 @@ static void writeFeatures(cJSON *root) {
 }
 
 static void writeErrors(cJSON *arr) {
-  float v = getVoltageInstant();
-  float v_stby = getVoltageStandby();
-
-  if (!stateSmpsBypass() && powerIsOn() && !powerIsInitializing()) {
-    if (v == 0.0f) cJSON_AddItemToArray(arr, cJSON_CreateString("NO_POWER"));
-    else if (v < stateSmpsCutoffV()) cJSON_AddItemToArray(arr, cJSON_CreateString("SMPS_LOW_VOLTAGE"));
-    else if (v > stateSmpsOvThresh()) cJSON_AddItemToArray(arr, cJSON_CreateString("SMPS_OVERVOLTAGE"));
+  const auto fault = powerGetSmpsFault();
+  if (const char* error = smpsFaultError(fault.cause)) {
+    cJSON_AddItemToArray(arr, cJSON_CreateString(error));
   }
-  if (v_stby > stateStbyOvThresh()) cJSON_AddItemToArray(arr, cJSON_CreateString("STBY_OVERVOLTAGE"));
-
-  if (std::isnan(getHeatsinkC())) cJSON_AddItemToArray(arr, cJSON_CreateString("SENSOR_FAIL"));
+  if (getVoltageStandby() > stateStbyOvThresh()) {
+    cJSON_AddItemToArray(arr, cJSON_CreateString("STBY_OVERVOLTAGE"));
+  }
+  if (sensorsTemperatureFault()) cJSON_AddItemToArray(arr, cJSON_CreateString("SENSOR_FAIL"));
   if (powerSpkProtectFault()) cJSON_AddItemToArray(arr, cJSON_CreateString("SPEAKER_PROTECT_FAIL"));
   if (powerQccProtectFault()) cJSON_AddItemToArray(arr, cJSON_CreateString("QCC_POWER_FAIL"));
   if (powerOtpFault()) cJSON_AddItemToArray(arr, cJSON_CreateString("OVER_TEMP_FAULT"));
-  if (powerSmpsHwFaultLatched()) cJSON_AddItemToArray(arr, cJSON_CreateString("SMPS_HW_FAULT"));
   if (stateGetTotalMinutes() >= 60000) cJSON_AddItemToArray(arr, cJSON_CreateString("MAINTENANCE_DUE"));
 }
 
@@ -353,7 +349,23 @@ void sendSlowTelemetry(uint32_t now) {
 
   cJSON *smps = cJSON_CreateObject();
   cJSON_AddItemToObject(data, "smps", smps);
-  cJSON_AddNumberToObject(smps, "v", roundf(getVoltageInstant() * 10.0f) / 10.0f);
+  const auto voltage = sensorsGetVoltage(ADS_CHANNEL_SMPS);
+  setFloatOrNull(smps, "v", roundf(voltage.volts * 10.0f) / 10.0f);
+  cJSON_AddNumberToObject(smps, "sample_ms", voltage.sampledAtMs);
+  const char* sampleStatus = "i2c_error";
+  switch (voltage.status) {
+    case VoltageSampleStatus::Valid: sampleStatus = "valid"; break;
+    case VoltageSampleStatus::Busy: sampleStatus = "busy"; break;
+    case VoltageSampleStatus::Stale: sampleStatus = "stale"; break;
+    case VoltageSampleStatus::I2cError: break;
+  }
+  cJSON_AddStringToObject(smps, "sample_status", sampleStatus);
+  const auto fault = powerGetSmpsFault();
+  cJSON *faultJson = cJSON_AddObjectToObject(smps, "fault");
+  cJSON_AddStringToObject(faultJson, "cause", smpsFaultCauseName(fault.cause));
+  cJSON_AddBoolToObject(faultJson, "latched", fault.latched);
+  cJSON_AddBoolToObject(faultJson, "active", fault.active);
+  cJSON_AddStringToObject(faultJson, "phase", smpsFaultPhaseName(fault.phase));
   cJSON_AddStringToObject(smps, "stage", powerSmpsTripLatched() ? "trip" : (powerIsOn() ? "armed" : "standby"));
   cJSON_AddNumberToObject(smps, "cutoff", stateSmpsCutoffV());
 

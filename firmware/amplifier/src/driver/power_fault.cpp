@@ -1,55 +1,32 @@
 #include "power_fault.h"
-#include "config.h"
-#include "comms.h"
-#include "state.h"
 
-static bool smpsCutActive = false;
-static bool smpsFaultLatched = false;
-static uint32_t smpsFaultGraceUntilMs = 0;
-
-void powerFaultInit() {
-  smpsCutActive = false;
-  smpsFaultLatched = false;
-  smpsFaultGraceUntilMs = 0;
-}
-
-void powerFaultTick(uint32_t now, bool isRelayOn, bool inSoftstart, float voltage, float cutV, float recV) {
-  if (!FEAT_SMPS_PROTECT_ENABLE || !isRelayOn || inSoftstart || stateSmpsBypass() || smpsFaultLatched || (stateSelfTestGetStatus() == SelfTestStatus::RUNNING)) {
-    if (!isRelayOn || inSoftstart || stateSmpsBypass() || (stateSelfTestGetStatus() == SelfTestStatus::RUNNING)) {
-      smpsFaultGraceUntilMs = 0;
-    }
-    return;
+const char* smpsFaultCauseName(SmpsFaultCause cause) {
+  switch (cause) {
+    case SmpsFaultCause::Hardware: return "hardware";
+    case SmpsFaultCause::Undervoltage: return "undervoltage";
+    case SmpsFaultCause::Overvoltage: return "overvoltage";
+    case SmpsFaultCause::Sensor: return "sensor";
+    case SmpsFaultCause::None: return "none";
   }
+  return "none";
+}
 
-  bool noPower = (voltage == 0.0f);
-  bool lowVolt = (voltage > 0.0f && voltage < cutV);
-  bool inFault = (noPower || lowVolt);
-
-  if (inFault) {
-    if (smpsFaultGraceUntilMs == 0) {
-      smpsFaultGraceUntilMs = now + 1000;
-    }
-    if (now > smpsFaultGraceUntilMs) {
-      smpsFaultLatched = true;
-      smpsCutActive = false;
-      stateSetLastFault(noPower ? "smps_no_power" : "smps_undervoltage");
-      commsLog("error", noPower ? "smps_no_power_trip" : "smps_undervoltage_trip");
-    } else {
-      smpsCutActive = true;
-    }
-  } else {
-    smpsFaultGraceUntilMs = 0;
-    if (smpsCutActive && voltage >= recV) {
-      smpsCutActive = false;
-    }
+const char* smpsFaultPhaseName(SmpsFaultPhase phase) {
+  switch (phase) {
+    case SmpsFaultPhase::Startup: return "startup";
+    case SmpsFaultPhase::Runtime: return "runtime";
+    case SmpsFaultPhase::Standby: return "standby";
   }
+  return "standby";
 }
 
-bool powerFaultSmpsIsCutActive() { return smpsCutActive; }
-bool powerFaultSmpsIsTripLatched() { return smpsFaultLatched; }
-void powerFaultSmpsReset() {
-  smpsCutActive = false;
-  smpsFaultLatched = false;
-  smpsFaultGraceUntilMs = 0;
+const char* smpsFaultError(SmpsFaultCause cause) {
+  switch (cause) {
+    case SmpsFaultCause::Hardware: return "SMPS_HW_FAULT";
+    case SmpsFaultCause::Undervoltage: return "SMPS_LOW_VOLTAGE";
+    case SmpsFaultCause::Overvoltage: return "SMPS_OVERVOLTAGE";
+    case SmpsFaultCause::Sensor: return "SMPS_SENSOR_FAULT";
+    case SmpsFaultCause::None: return nullptr;
+  }
+  return nullptr;
 }
-void powerFaultSetSmpsCutActive(bool active) { smpsCutActive = active; }

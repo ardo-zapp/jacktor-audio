@@ -11,17 +11,18 @@
 #include "gaia.h"
 
 #include "cJSON.h"
-#include "i2cdev.h"
-#include "driver/i2c_master.h"
 #include <algorithm>
 #include <vector>
 #include <cmath>
 #include <cstring>
 
 static void executeTempScan() {
-    TempSensorDeviceInfo devs[8];
-    size_t count = sensorsScan1WireBus(devs, 8);
+    if (!sensorsRequestTempScan()) sendAckErr("temp_scan", "unavailable");
+}
 
+static void sendTempScanResult(const TempSensorScanResult& result) {
+    const auto& devs = result.devices;
+    const size_t count = result.count;
     cJSON *resp = cJSON_CreateObject();
     cJSON_AddStringToObject(resp, "type", "temp_scan_result");
     cJSON_AddBoolToObject(resp, "success", true);
@@ -130,7 +131,7 @@ void handleShellCommand(const std::string& line) {
         bool bypass = (line.find("--bypass") != std::string::npos || line.find(" -b") != std::string::npos);
         if (bypass) {
             powerSetRuntimeBypass(true);
-            debugSerial.println("Power ON (Temporary Bypass Active)");
+            debugSerial.println("Power ON (Optional Bluetooth Test Bypass)");
         } else {
             debugSerial.println("Power ON");
         }
@@ -169,14 +170,15 @@ void handleShellCommand(const std::string& line) {
         debugSerial.println("SMPS Protection ON");
         forceTel = true;
     } else if (equalsIgnoreCase(line.c_str(), "smps-off")) {
-        stateSetSmpsBypass(true);
-        debugSerial.println("SMPS Protection BYPASS");
-        forceTel = true;
+        sendAckErr("smps_bypass", "protection_required");
     } else if (line.rfind("smps-cutoff", 0) == 0) {
         float v = 0.0f;
-        if (sscanf(line.c_str(), "smps-cutoff %f", &v) == 1 && v >= 20.0f && v <= 65.0f) {
-            stateSetSmpsCutoffV(v);
-            forceTel = true;
+        if (sscanf(line.c_str(), "smps-cutoff %f", &v) == 1) {
+            cJSON* cutoff = cJSON_CreateNumber(v);
+            handleCmdSmpsCut(cutoff);
+            cJSON_Delete(cutoff);
+        } else {
+            sendAckErr("smps_cut", "invalid");
         }
     } else if (equalsIgnoreCase(line.c_str(), "fan-auto")) {
         stateSetFanMode(FanMode::AUTO);
@@ -296,15 +298,8 @@ void handleShellCommand(const std::string& line) {
         };
         buzzerCustomSequence(testSeq, sizeof(testSeq) / sizeof(testSeq[0]));
     } else if (equalsIgnoreCase(line.c_str(), "scan")) {
-        debugSerial.println("Scanning I2C...");
-        i2c_master_bus_handle_t bus_handle = NULL;
-        if (i2cdev_get_shared_handle(I2C_NUM_0, (void**)&bus_handle) == ESP_OK && bus_handle != NULL) {
-            for (uint8_t i = 1; i < 127; i++) {
-                if (i2c_master_probe(bus_handle, i, 50) == ESP_OK) {
-                    debugSerial.printf("Found: 0x%02X\n", i);
-                }
-            }
-        }
+        if (sensorsStartI2cScan()) debugSerial.println("Scanning I2C...");
+        else sendAckErr("scan", "busy");
     } else if (equalsIgnoreCase(line.c_str(), "deviceinfo")) {
         handleCmdDeviceInfo(nullptr);
     } else if (equalsIgnoreCase(line.c_str(), "temp-scan") || line == "tempscan") {
@@ -364,7 +359,7 @@ void handleJsonLine(const std::string &line, uart_port_t srcPort) {
     };
 
     static const CommandHelpItem pwr_items[] = {
-      {"pwr-on", "pwr-on [--bypass|-b] : Turn main power ON (Bypass protection)"},
+      {"pwr-on", "pwr-on [--bypass|-b] : Turn main power ON (optional Bluetooth test bypass)"},
       {"pwr-off", "pwr-off : Turn main power OFF (Standby mode)"},
       {"audio-on", "audio-on / audio-relay-on : Enable amplifier audio output relay"},
       {"audio-off", "audio-off / audio-relay-off : Disable amplifier audio output relay (Mute)"},
@@ -395,7 +390,6 @@ void handleJsonLine(const std::string &line, uart_port_t srcPort) {
     };
     static const CommandHelpItem smps_items[] = {
       {"smps-on", "smps-on : Enable normal SMPS protection monitoring"},
-      {"smps-off", "smps-off : Bypass SMPS protection monitoring"},
       {"smps-cutoff", "smps-cutoff <volts> : Set SMPS low voltage cutoff threshold"}
     };
     static const CommandHelpItem tone_items[] = {
@@ -697,4 +691,9 @@ void handleJsonLine(const std::string &line, uart_port_t srcPort) {
   if ((item = cJSON_GetObjectItem(cmd, "gaia")) != NULL && cJSON_IsString(item)) { gaiaProcessConsoleCommand(item->valuestring); }
 
   cJSON_Delete(doc);
+}
+
+void commsHandlersTick() {
+    TempSensorScanResult result;
+    if (sensorsTakeTempScan(result)) sendTempScanResult(result);
 }

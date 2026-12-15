@@ -3,6 +3,7 @@
 #include "comms_telemetry.h"
 #include "config.h"
 #include "state.h"
+#include "protection_limits.h"
 #include "power.h"
 #include "power_hw.h"
 #include "sensors.h"
@@ -102,16 +103,16 @@ void handleCmdSpkPwr(cJSON *item) {
 
 void handleCmdSmpsBypass(cJSON *item) {
   if (!cJSON_IsBool(item)) { sendAckErr("smps_bypass", "invalid"); return; }
-  bool en = cJSON_IsTrue(item);
-  stateSetSmpsBypass(en);
-  sendAckOkBool("smps_bypass", en, true);
+  if (cJSON_IsTrue(item)) { sendAckErr("smps_bypass", "protection_required"); return; }
+  stateSetSmpsBypass(false);
+  sendAckOkBool("smps_bypass", false, true);
   forceTel = true;
 }
 
 void handleCmdSmpsCut(cJSON *item) {
   if (!cJSON_IsNumber(item)) { sendAckErr("smps_cut", "invalid"); return; }
   float cut = (float)item->valuedouble;
-  if (cut < 30.0f || cut > 70.0f || cut >= stateSmpsRecoveryV()) {
+  if (!protection::validSmps(cut, stateSmpsRecoveryV(), stateSmpsOvThresh())) {
     sendAckErr("smps_cut", "range"); return;
   }
   stateSetSmpsCutoffV(cut);
@@ -122,7 +123,7 @@ void handleCmdSmpsCut(cJSON *item) {
 void handleCmdSmpsRec(cJSON *item) {
   if (!cJSON_IsNumber(item)) { sendAckErr("smps_rec", "invalid"); return; }
   float rec = (float)item->valuedouble;
-  if (rec < 30.0f || rec > 70.0f || rec <= stateSmpsCutoffV()) {
+  if (!protection::validSmps(stateSmpsCutoffV(), rec, stateSmpsOvThresh())) {
     sendAckErr("smps_rec", "range"); return;
   }
   stateSetSmpsRecoveryV(rec);
@@ -168,35 +169,45 @@ void handleCmdAutoSenseThresh(cJSON *item) {
 void handleCmdTune(cJSON *item) {
   if (!cJSON_IsObject(item)) { sendAckErr("tune", "invalid"); return; }
 
-  cJSON *kp = cJSON_GetObjectItem(item, "pid_kp");
-  if (kp && cJSON_IsNumber(kp)) stateSetPidKp((float)kp->valuedouble);
+  struct Setting {
+    const char* key;
+    const char* alias;
+    protection::Range range;
+    float value;
+    void (*save)(float);
+    bool supplied = false;
+  };
+  Setting settings[] = {
+    {"pid_setpoint", "pid_sp", protection::fanSetpoint, statePidSetpoint(), stateSetPidSetpoint},
+    {"otp_thresh", "otp_thr", protection::otp, stateOtpThresh(), stateSetOtpThresh},
+    {"smps_ov", nullptr, protection::smpsOvervoltage, stateSmpsOvThresh(), stateSetSmpsOvThresh},
+    {"pid_kp", nullptr, protection::fanKp, statePidKp(), stateSetPidKp},
+    {"pid_ki", nullptr, protection::fanKi, statePidKi(), stateSetPidKi},
+    {"pid_kd", nullptr, protection::fanKd, statePidKd(), stateSetPidKd},
+    {"stby_offset", nullptr, protection::standbyOffset, stateStbyOffset(), stateSetStbyOffset},
+    {"stby_ov", nullptr, protection::standbyOvervoltage, stateStbyOvThresh(), stateSetStbyOvThresh},
+    {"stby_low", nullptr, protection::standbyLow, stateStbyLowThresh(), stateSetStbyLowThresh},
+  };
+  for (auto& setting : settings) {
+    const cJSON* value = cJSON_GetObjectItem(item, setting.key);
+    const cJSON* alias = setting.alias ? cJSON_GetObjectItem(item, setting.alias) : nullptr;
+    if (value && alias) { sendAckErr("tune", "duplicate_setting"); return; }
+    if (!value) value = alias;
+    if (!value) continue;
+    if (!cJSON_IsNumber(value)) { sendAckErr("tune", "invalid"); return; }
+    if (!setting.range.contains(value->valuedouble)) { sendAckErr("tune", "range"); return; }
+    setting.value = static_cast<float>(value->valuedouble);
+    setting.supplied = true;
+  }
 
-  cJSON *ki = cJSON_GetObjectItem(item, "pid_ki");
-  if (ki && cJSON_IsNumber(ki)) stateSetPidKi((float)ki->valuedouble);
-
-  cJSON *kd = cJSON_GetObjectItem(item, "pid_kd");
-  if (kd && cJSON_IsNumber(kd)) stateSetPidKd((float)kd->valuedouble);
-
-  cJSON *sp = cJSON_GetObjectItem(item, "pid_setpoint");
-  if (!sp) sp = cJSON_GetObjectItem(item, "pid_sp");
-  if (sp && cJSON_IsNumber(sp)) stateSetPidSetpoint((float)sp->valuedouble);
-
-  cJSON *so = cJSON_GetObjectItem(item, "stby_offset");
-  if (so && cJSON_IsNumber(so)) stateSetStbyOffset((float)so->valuedouble);
-
-  cJSON *otp = cJSON_GetObjectItem(item, "otp_thresh");
-  if (!otp) otp = cJSON_GetObjectItem(item, "otp_thr");
-  if (otp && cJSON_IsNumber(otp)) stateSetOtpThresh((float)otp->valuedouble);
-
-  cJSON *sov = cJSON_GetObjectItem(item, "smps_ov");
-  if (sov && cJSON_IsNumber(sov)) stateSetSmpsOvThresh((float)sov->valuedouble);
-
-  cJSON *stov = cJSON_GetObjectItem(item, "stby_ov");
-  if (stov && cJSON_IsNumber(stov)) stateSetStbyOvThresh((float)stov->valuedouble);
-
-  cJSON *stlow = cJSON_GetObjectItem(item, "stby_low");
-  if (stlow && cJSON_IsNumber(stlow)) stateSetStbyLowThresh((float)stlow->valuedouble);
-
+  if (!protection::validThermal(settings[0].value, settings[1].value) ||
+      !protection::validSmps(stateSmpsCutoffV(), stateSmpsRecoveryV(), settings[2].value)) {
+    sendAckErr("tune", "threshold_order");
+    return;
+  }
+  for (const auto& setting : settings) {
+    if (setting.supplied) setting.save(setting.value);
+  }
   sendAckOkBool("tune", true, true);
   forceTel = true;
 }

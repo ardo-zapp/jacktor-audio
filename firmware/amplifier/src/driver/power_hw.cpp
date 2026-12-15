@@ -1,13 +1,10 @@
 #include "power_hw.h"
 #include "config.h"
-#include "comms_internal.h"
 #include "driver/gpio.h"
 #include "driver/ledc.h"
 #include "driver/uart.h"
 #include "esp_timer.h"
 #include "esp_attr.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
 
 static volatile uint32_t s_btLastLowMs = 0;
 
@@ -29,12 +26,14 @@ void powerHwInit() {
   gpio_config_t out_conf = {};
   out_conf.intr_type = GPIO_INTR_DISABLE;
   out_conf.mode = GPIO_MODE_OUTPUT;
-  out_conf.pin_bit_mask = (1ULL << RELAY_SMPS_PIN) |
-                          (1ULL << PWR_LED_PIN) |
-                          (1ULL << SPEAKER_POWER_SWITCH_PIN) |
-                          (1ULL << BT_ENABLE_PIN);
+  out_conf.pin_bit_mask = (1ULL << PWR_LED_PIN) | (1ULL << BT_ENABLE_PIN);
   out_conf.pull_down_en = GPIO_PULLDOWN_DISABLE;
   out_conf.pull_up_en = GPIO_PULLUP_DISABLE;
+  gpio_config(&out_conf);
+
+  // Read back the output pads before starting the charging and arming clocks.
+  out_conf.mode = GPIO_MODE_INPUT_OUTPUT;
+  out_conf.pin_bit_mask = (1ULL << RELAY_SMPS_PIN) | (1ULL << SPEAKER_POWER_SWITCH_PIN);
   gpio_config(&out_conf);
 
   gpio_set_level((gpio_num_t)PWR_LED_PIN, PWR_LED_ACTIVE_HIGH ? 0 : 1);
@@ -106,55 +105,69 @@ void powerHwInit() {
   powerHwSetBtPins(false);
 }
 
-static void safeRelaySwitch(gpio_num_t pin, uint32_t level) {
-  // CRITICAL SAFETY: When turning OFF (level == 0), IMMEDIATELY set pin low with zero delay!
-  if (level == 0) {
-    gpio_set_level(pin, 0);
-    vTaskDelay(pdMS_TO_TICKS(40));
-    return;
-  }
+struct RelayOutput {
+  gpio_num_t pin;
+  bool activeHigh;
+  bool requested = false;
+  bool on = false;
+  uint32_t requestedAtMs = 0;
+  uint32_t onSinceMs = 0;
+};
 
-  // When turning ON (level == 1), use quiet sequence to protect CP2102 against inrush/EMI
-  bool locked = takeUartTxMutex(pdMS_TO_TICKS(500));
-  if (uart_is_driver_installed(UART_NUM_0)) {
-    uart_wait_tx_done(UART_NUM_0, pdMS_TO_TICKS(150));
-  }
-  if (uart_is_driver_installed(UART_NUM_2)) {
-    uart_wait_tx_done(UART_NUM_2, pdMS_TO_TICKS(150));
-  }
-  // Allow CP2102 USB transceiver to finish any in-flight USB packets and enter idle state
-  vTaskDelay(pdMS_TO_TICKS(80));
+static RelayOutput s_smpsRelay{static_cast<gpio_num_t>(RELAY_SMPS_PIN), RELAY_SMPS_ACTIVE_HIGH};
+static RelayOutput s_speakerRelay{static_cast<gpio_num_t>(SPEAKER_POWER_SWITCH_PIN), true};
 
-  // Switch the hardware relay ON
-  gpio_set_level(pin, 1);
+static uint32_t relayMillis() {
+  return static_cast<uint32_t>(esp_timer_get_time() / 1000ULL);
+}
 
-  // Allow coil back-EMF / relay contact bounce to settle on idle bus
-  vTaskDelay(pdMS_TO_TICKS(250));
-
-  if (locked) {
-    giveUartTxMutex();
+static void requestRelay(RelayOutput& relay, bool on) {
+  if (!on) {
+    relay.requested = false;
+    relay.on = false;
+    gpio_set_level(relay.pin, !relay.activeHigh);
+  } else if (!relay.requested) {
+    relay.requested = true;
+    relay.requestedAtMs = relayMillis();
   }
 }
 
-void powerHwSetRelaySmps(bool on) {
-  static int lastSmpsLvl = -1;
-  uint32_t lvl = on ? (RELAY_SMPS_ACTIVE_HIGH ? 1 : 0) : (RELAY_SMPS_ACTIVE_HIGH ? 0 : 1);
-  if (lastSmpsLvl == (int)lvl) return;
-  lastSmpsLvl = lvl;
-  safeRelaySwitch((gpio_num_t)RELAY_SMPS_PIN, lvl);
+static void activateRelay(RelayOutput& relay, uint32_t now) {
+  if (!relay.requested || relay.on) return;
+  const uint32_t elapsed = now - relay.requestedAtMs;
+  if (elapsed < 80) return;
+
+  // Prefer a quiet UART interval without delaying power-off or the control loop.
+  if (elapsed < 380 &&
+      ((uart_is_driver_installed(UART_NUM_0) && uart_wait_tx_done(UART_NUM_0, 0) != ESP_OK) ||
+       (uart_is_driver_installed(UART_NUM_2) && uart_wait_tx_done(UART_NUM_2, 0) != ESP_OK))) return;
+
+  if (gpio_set_level(relay.pin, relay.activeHigh) == ESP_OK &&
+      gpio_get_level(relay.pin) == relay.activeHigh) {
+    relay.onSinceMs = relayMillis();
+    relay.on = true;
+  }
 }
+
+void powerHwTick() {
+  const uint32_t now = relayMillis();
+  activateRelay(s_smpsRelay, now);
+  if (s_speakerRelay.requested && !s_speakerRelay.on && powerHwSmpsOn() && !powerHwReadSmpsFault()) {
+    activateRelay(s_speakerRelay, now);
+  }
+}
+
+void powerHwSetRelaySmps(bool on) { requestRelay(s_smpsRelay, on); }
+bool powerHwSmpsOn() { return s_smpsRelay.on && gpio_get_level(s_smpsRelay.pin) == s_smpsRelay.activeHigh; }
+uint32_t powerHwSmpsOnSince() { return s_smpsRelay.onSinceMs; }
 
 void powerHwSetRelayAudio(bool on) {
   (void)on;
 }
 
-void powerHwSetSpeakerPins(bool powerOn) {
-  static int lastSpkLvl = -1;
-  uint32_t lvl = powerOn ? 1 : 0;
-  if (lastSpkLvl == (int)lvl) return;
-  lastSpkLvl = lvl;
-  safeRelaySwitch((gpio_num_t)SPEAKER_POWER_SWITCH_PIN, lvl);
-}
+void powerHwSetSpeakerPins(bool on) { requestRelay(s_speakerRelay, on); }
+bool powerHwSpeakerOn() { return s_speakerRelay.on && gpio_get_level(s_speakerRelay.pin) == s_speakerRelay.activeHigh; }
+uint32_t powerHwSpeakerOnSince() { return s_speakerRelay.onSinceMs; }
 
 void powerHwSetBtPins(bool enable) {
   gpio_set_level((gpio_num_t)BT_ENABLE_PIN, enable ? 1 : 0);

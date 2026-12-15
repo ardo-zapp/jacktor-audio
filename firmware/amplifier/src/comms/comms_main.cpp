@@ -95,6 +95,7 @@ void commsInit() {
 
 void commsTick(uint32_t now, bool sqwTick) {
   ledActivityTick(now);
+  commsHandlersTick();
 
   uint8_t rx_data2[512];
   int rx_len2 = 0;

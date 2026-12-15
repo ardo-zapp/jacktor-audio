@@ -1,4 +1,5 @@
 #include "state.h"
+#include "protection_limits.h"
 #include "config.h"
 #include "sensors.h"
 #include "power.h"
@@ -9,8 +10,7 @@
 #include "cJSON.h"
 #include "comms.h"
 #include "comms_internal.h"
-#include "i2cdev.h"
-#include "driver/i2c_master.h"
+#include <algorithm>
 #include "esp_timer.h"
 #include "esp_system.h"
 #include "esp_rom_sys.h"
@@ -234,17 +234,10 @@ static void loadFromNvs() {
   sSpeakerPwr = nvs_get_bool(K_SPK_PWR, true);
   sFanMode = (FanMode)nvs_get_uchar(K_FAN_MODE, (uint8_t)FanMode::AUTO);
   sFanDuty = nvs_get_ushort(K_FAN_DUTY, FAN_CUSTOM_DUTY);
-  sSmpsBypass = nvs_get_bool(K_SMPS_BYPASS, SMPS_PROTECT_BYPASS);
+  // Legacy bypass values must not disable the hardware interlocks.
+  sSmpsBypass = false;
   sSmpsCutV = nvs_get_float(K_SMPS_CUT, SMPS_CUT_V);
   sSmpsRecV = nvs_get_float(K_SMPS_REC, SMPS_REC_V);
-  if (sSmpsCutV < 45.0f) {
-    sSmpsCutV = SMPS_CUT_V;
-    nvs_put_float(K_SMPS_CUT, sSmpsCutV);
-  }
-  if (sSmpsRecV < 45.0f) {
-    sSmpsRecV = SMPS_REC_V;
-    nvs_put_float(K_SMPS_REC, sSmpsRecV);
-  }
   sBtEn = nvs_get_bool(K_BT_EN, true);
   sBtOffMs = nvs_get_ulong(K_BT_OFFMS, BT_AUTO_OFF_IDLE_MS);
   sAutoSenseEn = nvs_get_bool(K_AS_EN, false);
@@ -278,6 +271,21 @@ static void loadFromNvs() {
   sSmpsOv = nvs_get_float(K_SMPS_OV, 70.0f);
   sStbyOv = nvs_get_float(K_STBY_OV, 14.5f);
   sStbyLow = nvs_get_float(K_STBY_LOW, 3.0f);
+  if (!protection::validSmps(sSmpsCutV, sSmpsRecV, sSmpsOv)) {
+    sSmpsCutV = SMPS_CUT_V;
+    sSmpsRecV = SMPS_REC_V;
+    sSmpsOv = 70.0f;
+  }
+  if (!protection::validThermal(sPidSetpoint, sOtpThresh)) {
+    sPidSetpoint = 45.0f;
+    sOtpThresh = 85.0f;
+  }
+  if (!protection::fanKp.contains(sPidKp)) sPidKp = 2.0f;
+  if (!protection::fanKi.contains(sPidKi)) sPidKi = 0.05f;
+  if (!protection::fanKd.contains(sPidKd)) sPidKd = 1.0f;
+  if (!protection::standbyOffset.contains(sStbyOffset)) sStbyOffset = V_STBY_OFFSET_V;
+  if (!protection::standbyOvervoltage.contains(sStbyOv)) sStbyOv = 14.5f;
+  if (!protection::standbyLow.contains(sStbyLow)) sStbyLow = 3.0f;
   sBassBoost = nvs_get_bool(K_BASS_BOOST, false);
   s3dAudio = nvs_get_bool(K_3D_AUDIO, false);
   sEqPreset = nvs_get_uchar(K_EQ_PRESET, 0);
@@ -549,7 +557,13 @@ static bool st_s1_logged = false;
 static bool st_s1b_logged = false;
 static bool st_s2_logged = false;
 static bool st_s3_logged = false;
-static bool st_smps_relay_on = false;
+static uint32_t stSmpsRequestedAtMs = 0;
+static uint32_t stSmpsSampleAtMs = 0;
+static uint8_t stSmpsGoodSamples = 0;
+static constexpr uint32_t SMPS_RELAY_APPLY_TIMEOUT_MS = 1000;
+static constexpr uint32_t SMPS_CHARGE_TIMEOUT_MS = 4500;
+static constexpr uint32_t SMPS_SETTLE_MS = 1500;
+static constexpr uint8_t SMPS_REQUIRED_SAMPLES = 3;
 static bool st_s4_logged = false;
 static bool st_s4_entry_logged = false;
 static bool st_s4_pass_logged = false;
@@ -589,7 +603,9 @@ void stateSelfTestReset() {
     st_s1b_logged = false;
     st_s2_logged = false;
     st_s3_logged = false;
-    st_smps_relay_on = false;
+    stSmpsRequestedAtMs = 0;
+    stSmpsSampleAtMs = 0;
+    stSmpsGoodSamples = 0;
     st_s4_logged = false;
     st_s4_entry_logged = false;
     st_s4_pass_logged = false;
@@ -607,16 +623,19 @@ void stateSelfTestReset() {
 
 static void stateSelfTestFail(int step, const char* msg, const char* errCode) {
     char dbg[256];
-    int dlen = snprintf(dbg, sizeof(dbg), "\n[SETUP_FAIL] Step %d: %s (%s)\n", step, msg ? msg : "", errCode ? errCode : "");
-    uart_write_bytes(UART_NUM_0, dbg, dlen);
+    const int dlen = snprintf(dbg, sizeof(dbg), "[SETUP_FAIL] Step %d: %s (%s)", step, msg ? msg : "", errCode ? errCode : "");
+    dbg[std::clamp(dlen, 0, static_cast<int>(sizeof(dbg) - 1))] = '\0';
 
-    if (powerIsRuntimeBypassActive()) {
+    if (step == 6 && powerIsRuntimeBypassActive()) {
+        sendDebugLog(dbg);
         sendSelfTestProgress(step, msg, "WARN_BYPASSED");
         commsLog("warn", "Setup error detected but bypassed due to active runtime bypass!");
         return;
     }
     stBtStepActive = false;
     stBtConnectAllowed = false;
+    powerSetMainRelay(false, step == 3 ? PowerChangeReason::SmpsFaultDetect : PowerChangeReason::Command);
+    sendDebugLog(dbg);
     sendSelfTestProgress(step, msg, "FAIL");
 
     // Generate skip reports for remaining untested steps
@@ -626,7 +645,6 @@ static void stateSelfTestFail(int step, const char* msg, const char* errCode) {
     if (step < 5) sendSelfTestProgress(5, "Speaker Protection Setup", "SKIP");
     if (step < 6) sendSelfTestProgress(6, "Bluetooth GAIA Scan & Connection", "SKIP");
 
-    powerSetMainRelay(false, PowerChangeReason::Command);
     stStatus = SelfTestStatus::FINISHED;
     stFanDuty = 2000;
 
@@ -640,50 +658,18 @@ static void stateSelfTestFail(int step, const char* msg, const char* errCode) {
     }
 }
 
+void stateSelfTestAbortSmps(const char* message, const char* errorCode) {
+    stRes.smps_fault_ok = false;
+    stateSelfTestFail(stCurrentStep, message, errorCode);
+}
+
 void stateSelfTestStart() {
     if (powerIsOn()) {
+        powerPrepareSelfTest();
+        stateSelfTestReset();
         stStatus = SelfTestStatus::RUNNING;
-        stBtStepActive = false;
-        stBtConnectAllowed = false;
-        stCurrentStep = 0;
         stStartMs = millis();
-        stFanDuty = 2000; // Standby / quiet during display delay
-
-        st_s0_logged = false;
-        st_s1_logged = false;
-        st_s1b_logged = false;
-        st_s2_logged = false;
-        st_s3_logged = false;
-        st_smps_relay_on = false;
-        st_s4_logged = false;
-        st_s4_entry_logged = false;
-        st_s4_pass_logged = false;
-        stStep4StartMs = 0;
-        st_s5_logged = false;
-        st_s5_msg_logged = false;
-        st_s6_logged = false;
-        st_s7_logged = false;
-        st_s8_logged = false;
-        st_s9_logged = false;
-        stStep5StartMs = 0;
-        stStep5StabStartMs = 0;
-        stStep6StartMs = 0;
-
-        stRes.rtc_ok = false;
-        stRes.ads1115_ok = false;
-        stRes.ds18b20_ok = false;
-        stRes.smps_fault_ok = !powerSmpsHwFaultLatched();
-        stRes.spk_fault_ok = !powerSpkProtectFault();
-        stRes.gaia_bt_ok = false;
-        stRes.gaia_rssi = 0;
-
-        float v_stby = getVoltageStandby();
-        if (v_stby > 0.0f) stRes.ads1115_ok = true;
-
-        float heat = getHeatsinkC();
-        if (!std::isnan(heat)) stRes.ds18b20_ok = true;
-
-        stRes.rtc_ok = sensorsRecheckRtc();
+        stRes = {};
         powerApplyBtHardware();
 
         tm1637ShowText("on", 2000);
@@ -765,99 +751,81 @@ void stateTick() {
             stFanDuty = static_cast<uint16_t>(curve * 1023.0f);
         }
 
-        // Step 2: Hardware Sensor Check (I2C / 1-Wire) (9000 - 12000 ms)
-        if (elapsed >= 9000 && elapsed < 12000) {
+        // Step 2: Check known devices; schedule a diagnostic scan if ADS1115 is unavailable.
+        if (elapsed >= 9000 && !st_s8_logged) {
             stCurrentStep = 2;
-            if (!st_s8_logged) {
-                stFanDuty = 2000;
-                sendSelfTestProgress(2, "Scanning I2C Bus Modules...", "RUNNING");
-
-                bool rtc_found = sensorsRecheckRtc();
-                bool ads_found = sensorsRecheckAds1115();
-
-                stRes.rtc_ok = rtc_found;
-                stRes.ads1115_ok = ads_found;
-
-                if (!stRes.ads1115_ok) {
-                    char scanBuf[128] = "";
-                    int scanLen = 0;
-                    scanLen += snprintf(scanBuf + scanLen, sizeof(scanBuf) - scanLen, "I2C Devs: ");
-                    bool anyFound = false;
-                    i2c_master_bus_handle_t bus_handle = NULL;
-                    if (i2cdev_get_shared_handle(I2C_NUM_0, (void**)&bus_handle) == ESP_OK && bus_handle != NULL) {
-                        for (uint8_t address = 1; address < 127; address++) {
-                            if (i2c_master_probe(bus_handle, address, 50) == ESP_OK) {
-                                scanLen += snprintf(scanBuf + scanLen, sizeof(scanBuf) - scanLen, "0x%02X ", address);
-                                anyFound = true;
-                            }
-                        }
-                    }
-                    if (!anyFound) {
-                        scanLen += snprintf(scanBuf + scanLen, sizeof(scanBuf) - scanLen, "None");
-                    }
-
-                    char errBuf[256];
-                    snprintf(errBuf, sizeof(errBuf), "Critical Voltmeter (ADS1115) Missing! %s", scanBuf);
-
-                    st_s8_logged = true;
-                    stateSelfTestFail(2, errBuf, "e-01");
-                    return;
-                }
-
-                if (!stRes.ds18b20_ok) {
-                    sendSelfTestProgress(2, "DS18B20 Temperature Sensor missing - system running with default cooling", "WARN");
-                } else {
-                    sendSelfTestProgress(2, "Checking DS18B20 Temperature Sensor... [ PASS ]", "PASS");
-                }
-
-                if (!stRes.rtc_ok) {
-                    sendSelfTestProgress(2, "DS3231 Real-Time Clock missing - system running with software time limits", "WARN");
-                } else {
-                    sendSelfTestProgress(2, "Checking I2C Bus Modules... [ PASS ]", "PASS");
-                }
-                st_s8_logged = true;
+            stFanDuty = 2000;
+            sendSelfTestProgress(2, "Checking I2C Bus Modules...", "RUNNING");
+            stRes.rtc_ok = sensorsIsRtcReady() || sensorsRecheckRtc();
+            stRes.ads1115_ok = sensorsGetVoltage(ADS_CHANNEL_SMPS).status == VoltageSampleStatus::Valid;
+            stRes.ds18b20_ok = !sensorsTemperatureFault();
+            if (!stRes.ads1115_ok) {
+                sensorsStartI2cScan();
+                stateSelfTestFail(2, "ADS1115 has no valid SMPS sample; background I2C scan requested", "e-01");
+                return;
             }
+
+            if (!stRes.ds18b20_ok) {
+                sendSelfTestProgress(2, "DS18B20 temperature unavailable - fan failsafe active", "WARN");
+            } else {
+                sendSelfTestProgress(2, "Checking DS18B20 Temperature Sensor... [ PASS ]", "PASS");
+            }
+            if (!stRes.rtc_ok) {
+                sendSelfTestProgress(2, "DS3231 Real-Time Clock missing - system running with software time limits", "WARN");
+            } else {
+                sendSelfTestProgress(2, "Checking I2C Bus Modules... [ PASS ]", "PASS");
+            }
+            st_s8_logged = true;
         }
 
-        // Step 3a: SMPS Main Power Relay Setup at t >= 12000ms
         if (st_s8_logged && !st_s3_logged && elapsed >= 12000) {
             stCurrentStep = 3;
             sendSelfTestProgress(3, "Activating SMPS Main Power Relay Setup...", "RUNNING");
             powerHwSetRelaySmps(true);
-            st_smps_relay_on = true;
+            stSmpsRequestedAtMs = millis();
             st_s3_logged = true;
         }
 
-        // Step 3b: SMPS Voltage Rail Check (allow up to 4.5 seconds for SMPS capacitor bank to charge up to ~60V)
-        if (st_smps_relay_on && !st_s4_logged && elapsed >= 13500) {
-            stCurrentStep = 3;
-            float vSmps = sensorsReadSmpsDirect();
-            bool smpsHwFault = powerHwReadSmpsFault(); // GPIO 15 (Active LOW)
-            char vBuf[128];
-
-            if (smpsHwFault && elapsed >= 15000) {
-                snprintf(vBuf, sizeof(vBuf), "SMPS Hardware Fault Optocoupler (GPIO 15) Active - SMPS protection triggered!");
-                sendSelfTestProgress(3, vBuf, "FAIL");
-                stRes.smps_fault_ok = false;
-                st_s4_logged = true;
-                stateSelfTestFail(3, vBuf, "e-02");
+        // Step 3: Count distinct, valid Ch0 samples only after the GPIO output has gone HIGH.
+        if (st_s3_logged && !st_s4_logged) {
+            const uint32_t now = millis();
+            if (!powerHwSmpsOn()) {
+                if (now - stSmpsRequestedAtMs >= SMPS_RELAY_APPLY_TIMEOUT_MS) {
+                    powerTripSmps(SmpsFaultCause::Hardware);
+                }
                 return;
-            } else if (vSmps >= 15.0f && vSmps <= stateSmpsOvThresh()) {
-                snprintf(vBuf, sizeof(vBuf), "Checking SMPS Main Power Relay: SMPS = %.1f V (Protection Normal)... [ PASS ]", vSmps);
-                sendSelfTestProgress(3, vBuf, "PASS", vSmps);
+            }
+            const uint32_t relayOnAt = powerHwSmpsOnSince();
+            const uint32_t chargeMs = now - relayOnAt;
+            const auto sample = sensorsGetVoltage(ADS_CHANNEL_SMPS);
+            const bool fault = powerHwReadSmpsFault();
+            const uint32_t sampleChargeMs = sample.sampledAtMs - relayOnAt;
+            const bool valid = sample.status == VoltageSampleStatus::Valid && sampleChargeMs <= chargeMs;
+            const bool inWindow = valid && sampleChargeMs >= SMPS_SETTLE_MS &&
+                                  sampleChargeMs <= SMPS_CHARGE_TIMEOUT_MS;
+
+            if (valid && sample.volts > stateSmpsOvThresh()) {
+                powerTripSmps(SmpsFaultCause::Overvoltage);
+                return;
+            }
+            if (fault || !inWindow || sample.volts < stateSmpsRecoveryV()) {
+                stSmpsGoodSamples = 0;
+                stSmpsSampleAtMs = sample.sampledAtMs;
+            } else if (sample.sampledAtMs != stSmpsSampleAtMs) {
+                stSmpsSampleAtMs = sample.sampledAtMs;
+                ++stSmpsGoodSamples;
+            }
+
+            if (stSmpsGoodSamples >= SMPS_REQUIRED_SAMPLES) {
+                char message[128];
+                snprintf(message, sizeof(message), "Checking SMPS Main Power Relay: SMPS = %.1f V [ PASS ]", sample.volts);
+                powerQualifySmps();
                 stRes.smps_fault_ok = true;
                 st_s4_logged = true;
-            } else if (stateSmpsBypass()) {
-                snprintf(vBuf, sizeof(vBuf), "Checking SMPS Main Power Relay: SMPS = %.1f V (Bypass Mode Active)... [ PASS ]", vSmps);
-                sendSelfTestProgress(3, vBuf, "PASS", vSmps);
-                stRes.smps_fault_ok = true;
-                st_s4_logged = true;
-            } else if (elapsed >= 15500) {
-                snprintf(vBuf, sizeof(vBuf), "SMPS Voltage Rail Under-Voltage / Inactive (%.1f V) - Power rail fault!", vSmps);
-                sendSelfTestProgress(3, vBuf, "FAIL", vSmps);
-                stRes.smps_fault_ok = false;
-                st_s4_logged = true;
-                stateSelfTestFail(3, vBuf, "e-02");
+                sendSelfTestProgress(3, message, "PASS", sample.volts);
+            } else if (chargeMs >= SMPS_CHARGE_TIMEOUT_MS) {
+                powerTripSmps(fault ? SmpsFaultCause::Hardware :
+                              !valid ? SmpsFaultCause::Sensor : SmpsFaultCause::Undervoltage);
                 return;
             }
         }
@@ -908,14 +876,21 @@ void stateTick() {
         // Step 5b: Speaker Protector Stabilization Completion & HW Fault Check (6.0s stabilization)
         if (st_s6_logged && !st_s7_logged) {
             stCurrentStep = 5;
-            uint32_t spkElapsed = millis() - stStep5StabStartMs;
+            if (!powerHwSpeakerOn()) {
+                if (millis() - stStep5StabStartMs >= SMPS_RELAY_APPLY_TIMEOUT_MS) {
+                    stRes.spk_fault_ok = false;
+                    stateSelfTestFail(5, "Speaker protection relay failed to energize", "e-03");
+                }
+                return;
+            }
+            uint32_t spkElapsed = millis() - powerHwSpeakerOnSince();
 
             if (spkElapsed >= 300 && !st_s5_msg_logged) {
                 sendSelfTestProgress(5, "Speaker Protector Stabilization: 6 sec...", "RUNNING");
                 st_s5_msg_logged = true;
             }
 
-            if (spkElapsed >= 6000) {
+            if (spkElapsed >= SPK_PROTECT_ARM_MS) {
                 if (!powerHwReadSpkProtect()) {
                     sendSelfTestProgress(5, "Checking Speaker Protector Status - Notice / Trip Detected", "FAIL");
                     stRes.spk_fault_ok = false;

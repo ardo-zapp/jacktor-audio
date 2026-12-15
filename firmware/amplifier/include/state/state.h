@@ -132,6 +132,7 @@ enum class SelfTestStatus : uint8_t {
 };
 
 void           stateSelfTestStart();
+void           stateSelfTestAbortSmps(const char* message, const char* errorCode);
 void           stateSelfTestReset();
 static inline void stateSetupStart() { stateSelfTestStart(); }
 static inline void stateSetupReset() { stateSelfTestReset(); }

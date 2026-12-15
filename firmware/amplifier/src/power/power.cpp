@@ -37,15 +37,14 @@ static uint32_t btHardCycleStartMs = 0;
 
 static uint32_t smpsSoftstartUntilMs = 0;
 static uint32_t smpsValidSince = 0;
-static bool smpsHwFaultLatched = false;
+static SmpsFaultState smpsFault;
+static bool smpsQualified = false;
+static bool smpsUvTiming = false;
+static uint32_t smpsUvSinceMs = 0;
 
-static bool spkProtectOk = true;
 static bool protectFaultLatched = false;
 static bool protectFaultLogged = false;
-static uint32_t spkProtectArmUntilMs = 0;
-static uint32_t protectLastChangeMs = 0;
 static bool alarmsSilenced = false;
-static uint32_t spkHwOnAt = 0;
 
 static bool qccProtectOk = true;
 static bool qccProtectFaultLatched = false;
@@ -103,35 +102,82 @@ static void applyRelay(bool on) {
   }
 }
 
-static bool globalLowVoltage = false;
-static bool globalSmpsFaultActive = false;
-
 static void applySpeakerPower() {
-  if (stateSelfTestGetStatus() == SelfTestStatus::RUNNING) {
-    return; // Self-test steps (Step 5a/5b) manage speaker relays directly
+  if (powerIsInitializing()) return; // Step 5 owns the speaker output during self-test.
+  const bool shouldHwOn = relayOn && spkPwr && smpsQualified && !smpsFault.active &&
+                          !protectFaultLatched && !safeModeActive && !otpLatched;
+  powerHwSetSpeakerPins(shouldHwOn);
+  spkHwOn = powerHwSpeakerOn();
+}
+
+void powerQualifySmps() {
+  smpsQualified = true;
+  smpsFault = {};
+  smpsUvTiming = false;
+}
+
+SmpsFaultState powerGetSmpsFault() { return smpsFault; }
+
+void powerTripSmps(SmpsFaultCause cause) {
+  const bool startup = powerIsInitializing();
+  smpsFault = {cause, true, true, startup ? SmpsFaultPhase::Startup : SmpsFaultPhase::Runtime};
+
+  powerHwSetSpeakerPins(false);
+  powerHwSetRelaySmps(false);
+  spkHwOn = false;
+  const char* message = smpsFaultError(cause);
+  if (startup) {
+    const char* code = cause == SmpsFaultCause::Hardware ? "e-02" :
+                       cause == SmpsFaultCause::Undervoltage ? "e-09" :
+                       cause == SmpsFaultCause::Sensor ? "e-01" : nullptr;
+    stateSelfTestAbortSmps(message, code);
+  } else {
+    powerSetMainRelay(false, PowerChangeReason::SmpsFaultDetect);
+    buzzStop();
+    buzzPattern(BuzzPatternId::SMPS_ERROR);
   }
-  bool shouldHwOn = false;
-  const bool bypassSmps = stateSmpsBypass() || runtimeBypassActive;
-  if (relayOn && spkPwr) {
-    if (powerSmpsSoftstartActive()) shouldHwOn = false;
-    else if (FEAT_SMPS_PROTECT_ENABLE && !bypassSmps && (powerFaultSmpsIsCutActive() || powerFaultSmpsIsTripLatched())) shouldHwOn = false;
-    else if ((!bypassSmps && globalLowVoltage) || globalSmpsFaultActive) shouldHwOn = false;
-    else shouldHwOn = true;
-  }
-  if (safeModeActive) shouldHwOn = false;
-  if (shouldHwOn != spkHwOn) {
-    powerHwSetSpeakerPins(shouldHwOn);
-    spkHwOn = shouldHwOn;
-    if (shouldHwOn) {
-        spkHwOnAt = millis();
-        spkProtectArmUntilMs = spkHwOnAt + SPK_PROTECT_ARM_MS;
-        protectLastChangeMs = spkHwOnAt;
-        spkProtectOk = powerHwReadSpkProtect();
-    } else {
-        spkHwOnAt = 0;
-        spkProtectArmUntilMs = 0;
+  stateSetLastFault(message);
+  commsLog("error", message);
+}
+
+static bool checkSmpsRuntime(uint32_t now) {
+  if (!powerIsOn() || !smpsQualified) return false;
+  const auto sample = sensorsGetVoltage(ADS_CHANNEL_SMPS);
+  if (!powerHwSmpsOn() || powerHwReadSmpsFault()) {
+    powerTripSmps(SmpsFaultCause::Hardware);
+  } else if (sample.status != VoltageSampleStatus::Valid) {
+    powerTripSmps(SmpsFaultCause::Sensor);
+  } else if (sample.volts > stateSmpsOvThresh()) {
+    powerTripSmps(SmpsFaultCause::Overvoltage);
+  } else if (sample.volts < stateSmpsCutoffV()) {
+    powerHwSetSpeakerPins(false);
+    spkHwOn = false;
+    if (powerIsInitializing()) {
+      powerTripSmps(SmpsFaultCause::Undervoltage);
+      return true;
     }
+    if (!smpsUvTiming) {
+      smpsUvSinceMs = now;
+      smpsUvTiming = true;
+      if (!smpsFault.active) {
+        smpsFault = {SmpsFaultCause::Undervoltage, false, true, SmpsFaultPhase::Runtime};
+        buzzPattern(BuzzPatternId::WARNING_LOW_VOLT);
+        commsForceTelemetry();
+      }
+    } else if (now - smpsUvSinceMs >= 1000) {
+      powerTripSmps(SmpsFaultCause::Undervoltage);
+      return true;
+    }
+    return false;
+  } else {
+    smpsUvTiming = false;
+    if (smpsFault.active && sample.volts >= stateSmpsRecoveryV()) {
+      smpsFault = {};
+      commsForceTelemetry();
+    }
+    return false;
   }
+  return true;
 }
 
 static void applyBtHardware(uint32_t now) {
@@ -140,7 +186,6 @@ static void applyBtHardware(uint32_t now) {
   }
   bool shouldHwOn = false;
   bool isSelftestRunning = (stateSelfTestGetStatus() == SelfTestStatus::RUNNING);
-  const bool bypassSmps = stateSmpsBypass() || runtimeBypassActive;
 
   if (isSelftestRunning && btEn) {
     shouldHwOn = stateSelfTestIsBtStepActive();
@@ -148,8 +193,7 @@ static void applyBtHardware(uint32_t now) {
     shouldHwOn = true;
   } else if (relayOn && btEn) {
     if (powerSmpsSoftstartActive()) shouldHwOn = false;
-    else if (FEAT_SMPS_PROTECT_ENABLE && !bypassSmps && (powerFaultSmpsIsCutActive() || powerFaultSmpsIsTripLatched())) shouldHwOn = false;
-    else if ((!bypassSmps && globalLowVoltage) || globalSmpsFaultActive) shouldHwOn = false;
+    else if (smpsFault.active) shouldHwOn = false;
     else shouldHwOn = true;
   }
 
@@ -170,6 +214,11 @@ static void applyBtHardware(uint32_t now) {
 }
 
 static void fanTick(uint32_t now) {
+  if (sensorsTemperatureFault()) {
+    powerHwSetFanDuty(1023);
+    return;
+  }
+
   if (!fanBootTestDone) {
       if (now >= fanBootTestUntilMs) {
           fanBootTestDone = true;
@@ -203,60 +252,40 @@ static void fanTick(uint32_t now) {
     } else if (mode == FanMode::FAILSAFE) {
       duty = 1023;
     } else {
-      if (isnan(tc) || tc <= 0.0f) {
-        bool selftestAllowed = (stateSelfTestGetStatus() != SelfTestStatus::RUNNING);
-        if (selftestAllowed) {
-            static uint32_t lastNanWarnMs = 0;
-            static uint32_t nanPersistStartMs = 0;
+      static float integral = 0.0f;
+      static float prevError = 0.0f;
+      static uint32_t lastPidMs = 0;
+      static uint16_t lastDuty = FAN_AUTO_MIN;
 
-            if (nanPersistStartMs == 0) nanPersistStartMs = now;
+      if (lastPidMs == 0) lastPidMs = now;
+      if (now - lastPidMs >= 1000) {
+          float dt = (now - lastPidMs) / 1000.0f;
+          lastPidMs = now;
 
-            if (now - nanPersistStartMs >= 5000) {
-                if (now - lastNanWarnMs >= 10000) {
-                  lastNanWarnMs = now;
-                  commsLog("warn", "temp_sensor_nan_forcing_fan_full");
-                }
-                duty = 1023;
-            }
-        } else {
-            duty = 0;
-        }
-      } else {
-        static float integral = 0.0f;
-        static float prevError = 0.0f;
-        static uint32_t lastPidMs = 0;
-        static uint16_t lastDuty = FAN_AUTO_MIN;
+          float setpoint = statePidSetpoint();
+          float error = tc - setpoint;
 
-        if (lastPidMs == 0) lastPidMs = now;
-        if (now - lastPidMs >= 1000) {
-            float dt = (now - lastPidMs) / 1000.0f;
-            lastPidMs = now;
+          integral += error * dt;
+          if (integral > 1000.0f) integral = 1000.0f;
+          else if (integral < -1000.0f) integral = -1000.0f;
 
-            float setpoint = statePidSetpoint();
-            float error = tc - setpoint;
+          float derivative = (error - prevError) / dt;
+          prevError = error;
 
-            integral += error * dt;
-            if (integral > 1000.0f) integral = 1000.0f;
-            else if (integral < -1000.0f) integral = -1000.0f;
+          float output = (statePidKp() * error) + (statePidKi() * integral) + (statePidKd() * derivative);
 
-            float derivative = (error - prevError) / dt;
-            prevError = error;
+          // In runtime: always maintain quiet baseline rotation (FAN_AUTO_MIN) when cool
+          float dutyFloat = FAN_AUTO_MIN + output;
 
-            float output = (statePidKp() * error) + (statePidKi() * integral) + (statePidKd() * derivative);
-
-            // In runtime: always maintain quiet baseline rotation (FAN_AUTO_MIN) when cool
-            float dutyFloat = FAN_AUTO_MIN + output;
-
-            if (dutyFloat > 1023.0f) {
-                lastDuty = 1023;
-            } else if (dutyFloat < FAN_AUTO_MIN) {
-                lastDuty = FAN_AUTO_MIN;
-            } else {
-                lastDuty = static_cast<uint16_t>(dutyFloat);
-            }
-        }
-        duty = lastDuty;
+          if (dutyFloat > 1023.0f) {
+              lastDuty = 1023;
+          } else if (dutyFloat < FAN_AUTO_MIN) {
+              lastDuty = FAN_AUTO_MIN;
+          } else {
+              lastDuty = static_cast<uint16_t>(dutyFloat);
+          }
       }
+      duty = lastDuty;
     }
   } else {
     // STANDBY / POWER OFF mode:
@@ -331,6 +360,18 @@ void powerNotifyBtConnected() {
   btInitializing = false;
 }
 
+void powerPrepareSelfTest() {
+  powerHwSetSpeakerPins(false);
+  powerHwSetRelayAudio(false);
+  powerHwSetRelaySmps(false);
+  smpsQualified = false;
+  smpsUvTiming = false;
+  if (!smpsFault.latched) smpsFault = {};
+  relayOn = false;
+  audioRelayOn = false;
+  spkHwOn = false;
+}
+
 void powerCompleteSelfTest() {
   relayOn = true;
   relayRequested = true;
@@ -340,7 +381,6 @@ void powerCompleteSelfTest() {
 
   smpsSoftstartUntilMs = 0;
   smpsValidSince = millis();
-  spkProtectArmUntilMs = millis() + SPK_PROTECT_ARM_MS;
   qccProtectArmUntilMs = millis() + 2500U;
   qccProtectLastChangeMs = millis();
   qccProtectOk = powerHwReadBtReady();
@@ -368,7 +408,6 @@ void powerHardCycleBt() {
 
 void powerInit() {
   powerHwInit();
-  powerFaultInit();
 
   relayRequested = false;
   relayOn = false;
@@ -388,9 +427,6 @@ void powerInit() {
   btLastAuxMs = now;
   btLowSinceMs = 0;
   btDetectionReset(now);
-  smpsHwFaultLatched = false;
-  spkProtectOk = powerHwReadSpkProtect();
-  protectLastChangeMs = now;
   protectFaultLatched = false;
   protectFaultLogged = false;
   qccProtectOk = powerHwReadBtReady();
@@ -417,11 +453,40 @@ void powerInit() {
     spkPwr = false;
     commsLog("warn", "safe_mode");
   }
-  spkProtectArmUntilMs = now + SMPS_SOFTSTART_MS + SPK_PROTECT_ARM_MS;
 }
 
 void powerTick(const uint32_t now) {
   float currentTemp = getHeatsinkC();
+
+  if (checkSmpsRuntime(now)) return;
+
+  spkHwOn = powerHwSpeakerOn();
+#if FEAT_SPK_PROTECT_ENABLE
+  if (spkHwOn && !protectFaultLatched &&
+      !(powerIsInitializing() && stateSelfTestGetCurrentStep() == 5) &&
+      now - powerHwSpeakerOnSince() >= SPK_PROTECT_ARM_MS) {
+    if (!powerHwReadSpkProtect()) {
+      powerHwSetSpeakerPins(false);
+      spkHwOn = false;
+      protectFaultLatched = true;
+      stateSetLastFault("speaker_protector_trip");
+      commsLog("error", "speaker_protector_fault_gpio35_low");
+      commsForceTelemetry();
+    } else if (!protectFaultLogged) {
+      protectFaultLogged = true;
+      commsLog("info", "speaker_protector_active_gpio35_ok");
+    }
+  }
+#endif
+
+  if (powerIsOn() && !std::isnan(currentTemp) && currentTemp >= stateOtpThresh() && !otpLatched) {
+    otpLatched = true;
+    powerSetMainRelay(false, PowerChangeReason::Command);
+    powerHwSetFanDuty(1023);
+    stateSetLastFault("over_temperature");
+    commsLog("error", "over_temperature");
+    return;
+  }
 
   if (btHardCycling) {
       if (now - btHardCycleStartMs >= 1000) {
@@ -523,16 +588,6 @@ void powerTick(const uint32_t now) {
       }
   }
 
-  if (powerIsOn() && !powerIsInitializing() && !isnan(currentTemp) && currentTemp >= stateOtpThresh() && !otpLatched) {
-      otpLatched = true;
-      stateSetLastFault("over_temperature");
-      if (runtimeBypassActive) {
-          commsLog("error", "over_temperature_bypassed_system_running");
-      } else {
-          powerSetMainRelay(false, PowerChangeReason::Command);
-      }
-  }
-
   if (sleepTargetEpoch > 0 && powerIsOn()) {
       uint32_t currentEpoch = 0;
       if (sensorsGetUnixTime(currentEpoch) && currentEpoch >= sleepTargetEpoch) {
@@ -541,62 +596,15 @@ void powerTick(const uint32_t now) {
       }
   }
 
-  float vSmps = getVoltageInstant();
-  float v_stby = getVoltageStandby();
-
-  if (powerIsOn() && !powerIsInitializing() && !powerSmpsSoftstartActive()) {
-      if (vSmps > stateSmpsOvThresh() || v_stby > stateStbyOvThresh()) {
-          stateSetLastFault(vSmps > stateSmpsOvThresh() ? "ov_smps" : "ov_stby");
-          if (runtimeBypassActive) {
-              commsLog("error", "over_voltage_bypassed_system_running");
-          } else {
-              powerSetMainRelay(false, PowerChangeReason::Command);
-          }
-          buzzStop();
-          buzzPattern(BuzzPatternId::ERROR);
-      }
-
-      const bool bypassSmps = stateSmpsBypass() || runtimeBypassActive;
-      bool isLv = (!bypassSmps && vSmps > 0.0f && vSmps < stateSmpsCutoffV());
-      if (isLv != globalLowVoltage) {
-          globalLowVoltage = isLv;
-          if (globalLowVoltage) {
-              buzzPattern(BuzzPatternId::WARNING_LOW_VOLT);
-          }
-      }
-  } else {
-      globalLowVoltage = false;
-  }
-
-  static uint32_t smpsFaultStartMs = 0;
-  if (powerIsOn() && !powerIsInitializing()) {
-      if (powerHwReadSmpsFault()) {
-          if (!globalSmpsFaultActive) {
-              globalSmpsFaultActive = true;
-              smpsFaultStartMs = now;
-              buzzStop();
-              buzzPattern(BuzzPatternId::ERROR_CONTINUOUS);
-          }
-
-          if (!smpsHwFaultLatched && (now - smpsFaultStartMs > 3000)) {
-              smpsHwFaultLatched = true;
-              stateSetLastFault("smps_hw_fault");
-              commsLog("error", "SMPS Fault Optocoupler (GPIO 15) Active - SMPS protection triggered!");
-              if (runtimeBypassActive) {
-                  commsLog("error", "smps_fault_bypassed_system_running");
-              } else {
-                  powerSetSpeakerPower(false);
-                  powerSetMainRelay(false, PowerChangeReason::SmpsFaultDetect);
-              }
-          }
-      } else {
-          if (globalSmpsFaultActive) {
-              globalSmpsFaultActive = false;
-              buzzStop();
-          }
-      }
-  } else {
-      globalSmpsFaultActive = false;
+  const auto standby = sensorsGetVoltage(ADS_CHANNEL_STBY);
+  if (powerIsOn() && standby.status == VoltageSampleStatus::Valid &&
+      standby.volts > stateStbyOvThresh()) {
+    powerSetMainRelay(false, PowerChangeReason::Command);
+    stateSetLastFault("ov_stby");
+    commsLog("error", "standby_overvoltage");
+    buzzStop();
+    buzzPattern(BuzzPatternId::SMPS_ERROR);
+    return;
   }
 
   static uint32_t lastAudioAboveThreshMs = now;
@@ -616,85 +624,10 @@ void powerTick(const uint32_t now) {
   }
 
   fanTick(now);
-  if ((safeModeActive || globalSmpsFaultActive) && fanBootTestDone) {
-    powerHwSetFanDuty(0);
+
+  if (!protectFaultLatched && !qccProtectFaultLatched && !smpsFault.latched && !sensorsTemperatureFault()) {
+    alarmsSilenced = false;
   }
-
-  if (!powerIsOn()) smpsValidSince = 0;
-
-  powerFaultTick(now, relayOn, powerSmpsSoftstartActive(), getVoltageInstant(), stateSmpsCutoffV(), stateSmpsRecoveryV());
-
-  if (!protectFaultLatched && !qccProtectFaultLatched && !powerSmpsHwFaultLatched() && !powerSmpsTripLatched() && !isnan(getHeatsinkC())) {
-      alarmsSilenced = false;
-  }
-
-  if (relayOn && !powerSmpsSoftstartActive()) {
-    const bool smpsBypass = stateSmpsBypass();
-    if (smpsBypass) {
-        if (smpsValidSince == 0) smpsValidSince = now - 3500;
-    } else {
-        if (!powerFaultSmpsIsCutActive() && !powerFaultSmpsIsTripLatched()) {
-          if (smpsValidSince == 0) smpsValidSince = now;
-        } else {
-          smpsValidSince = 0;
-        }
-
-        if (powerFaultSmpsIsTripLatched() && (stateSelfTestGetStatus() != SelfTestStatus::RUNNING)) {
-            if (!smpsHwFaultLatched) {
-                smpsHwFaultLatched = true;
-                buzzStop();
-                buzzPattern(BuzzPatternId::SMPS_ERROR);
-                if (runtimeBypassActive) {
-                    commsLog("error", "smps_trip_bypassed_system_running");
-                } else {
-                    powerSetMainRelay(false, PowerChangeReason::SmpsFaultDetect);
-                }
-            }
-        }
-    }
-  } else {
-    smpsValidSince = 0;
-  }
-
-#if FEAT_SPK_PROTECT_ENABLE
-  const bool spkIsHwOn = spkHwOn;
-  const bool monitorAllowed = spkIsHwOn && (spkProtectArmUntilMs > 0) && (now >= spkProtectArmUntilMs);
-
-  if (monitorAllowed) {
-    bool ok = powerHwReadSpkProtect();
-    if (ok && !protectFaultLogged) {
-      protectFaultLogged = true;
-      commsLog("info", "speaker_protector_active_gpio35_ok");
-    }
-    if (ok != spkProtectOk) {
-      spkProtectOk = ok;
-      protectLastChangeMs = now;
-    } else {
-      if (!spkProtectOk && !protectFaultLatched) {
-        if (now - protectLastChangeMs >= SPK_PROTECT_FAULT_MS) {
-            protectFaultLatched = true;
-            stateSetLastFault("speaker_protector_trip");
-            commsLog("error", "speaker_protector_fault_gpio35_low");
-            if (!alarmsSilenced) {
-                buzzStop();
-                buzzPattern(BuzzPatternId::PROTECT_LONG);
-            }
-        }
-      }
-      if (spkProtectOk && protectFaultLatched) {
-          protectFaultLatched = false;
-          commsLog("info", "speaker_protector_recovered_ok");
-          buzzStop();
-      }
-    }
-  } else {
-    spkProtectOk = true;
-    protectFaultLogged = false;
-  }
-#else
-  protectFaultLatched = false;
-  spkProtectOk = true;
-#endif
 
   // Runtime QCC Power Detect Monitoring (GPIO 5 / QCC_PWR_DETECT_PIN)
   const bool qccIsHwOn = relayOn && btEn && btHwOn && !btHardCycling && !powerIsInitializing();
@@ -827,22 +760,15 @@ void powerSetMainRelay(bool on, PowerChangeReason reason) {
     smpsValidSince = 0;
     sleepTargetEpoch = 0;
     smpsSoftstartUntilMs = 0;
-    spkProtectArmUntilMs = 0;
     qccProtectArmUntilMs = 0;
 
     stateSelfTestReset(); // Fully reset all setup state, override, and timers on power off
-    powerHwSetFanDuty(0); // Immediately cut fan duty override on standby transition
-    runtimeBypassActive = false; // Reset temporary bypass on power off
-    if (reason == PowerChangeReason::Command || reason == PowerChangeReason::Button || reason == PowerChangeReason::FactoryReset) {
-       powerFaultSmpsReset();
-       globalSmpsFaultActive = false;
-       globalLowVoltage = false;
-       smpsHwFaultLatched = false;
-       alarmsSilenced = false;
-    }
-
-    protectFaultLatched = false;
-    spkProtectOk = true;
+    runtimeBypassActive = false;
+    smpsQualified = false;
+    smpsUvTiming = false;
+    smpsFault.active = false;
+    alarmsSilenced = false;
+    protectFaultLogged = false;
     qccProtectFaultLatched = false;
     qccProtectOk = true;
     qccProtectActiveLogged = false;
@@ -885,11 +811,9 @@ void powerSetMainRelay(bool on, PowerChangeReason reason) {
   if (on && !prevOn) {
     btDetectionReset(millis());
     powerSmpsStartSoftstart(SMPS_SOFTSTART_MS);
-    powerFaultSmpsReset();
     smpsValidSince = 0;
     otpLatched = false;
-    smpsHwFaultLatched = false;
-    spkProtectArmUntilMs = millis() + SMPS_SOFTSTART_MS + SPK_PROTECT_ARM_MS;
+    protectFaultLatched = false;
     qccProtectArmUntilMs = millis() + SMPS_SOFTSTART_MS + 2500U;
 
     stateSelfTestStart();
@@ -916,16 +840,9 @@ void powerSetSpeakerPower(bool on) {
   spkPwr = on;
   stateSetSpeakerPowerOn(on);
   if (!on) {
-    if (protectFaultLatched) {
-      buzzStop();
-    }
-    protectFaultLatched = false;
+    powerHwSetSpeakerPins(false);
+    spkHwOn = false;
     protectFaultLogged = false;
-    spkProtectOk = true;
-  } else {
-    protectFaultLatched = false;
-    protectFaultLogged = false;
-    alarmsSilenced = false;
   }
   applySpeakerPower();
   if (on && spkHwOn && powerIsOn() && !powerIsInitializing()) {
@@ -999,20 +916,7 @@ void powerSetBtEnabled(bool en, bool persist) {
 bool powerBtEnabled() { return btEn; }
 bool powerBtMode() { return btMode; }
 
-bool powerSpkProtectFault() {
-#if !FEAT_SPK_PROTECT_ENABLE
-  return false;
-#endif
-  if (!relayOn) return false;
-  if (!spkPwr) return false;
-  if (powerSmpsSoftstartActive()) return false;
-#if FEAT_SMPS_PROTECT_ENABLE
-  const bool bypassSmps = stateSmpsBypass() || runtimeBypassActive;
-  if (!bypassSmps && (powerFaultSmpsIsCutActive() || powerFaultSmpsIsTripLatched())) return false;
-#endif
-  if (millis() < spkProtectArmUntilMs) return false;
-  return protectFaultLatched;
-}
+bool powerSpkProtectFault() { return protectFaultLatched; }
 
 bool powerQccProtectFault() {
   if (!relayOn) return false;
@@ -1021,21 +925,20 @@ bool powerQccProtectFault() {
   if (powerSmpsSoftstartActive()) return false;
   if (powerIsInitializing()) return false;
 #if FEAT_SMPS_PROTECT_ENABLE
-  const bool bypassSmps = stateSmpsBypass() || runtimeBypassActive;
-  if (!bypassSmps && (powerFaultSmpsIsCutActive() || powerFaultSmpsIsTripLatched())) return false;
+  if (smpsFault.active) return false;
 #endif
   if (millis() < qccProtectArmUntilMs) return false;
   return qccProtectFaultLatched;
 }
 
 const char* powerInputModeStr() { return btMode ? "bt" : "aux"; }
-bool powerSmpsTripLatched() { return powerFaultSmpsIsTripLatched(); }
-bool powerSmpsHwFaultLatched() { return smpsHwFaultLatched; }
+bool powerSmpsTripLatched() { return smpsFault.latched; }
+bool powerSmpsHwFaultLatched() { return smpsFault.latched && smpsFault.cause == SmpsFaultCause::Hardware; }
 
 void powerSmpsStartSoftstart(uint32_t msDelay) { smpsSoftstartUntilMs = millis() + msDelay; }
 bool powerSmpsSoftstartActive() { return millis() < smpsSoftstartUntilMs; }
 bool powerSmpsIsValid() {
-  if (!relayOn) return false;
+  if (!relayOn || !smpsQualified || smpsFault.active) return false;
   if (powerSmpsSoftstartActive()) return false;
   if (smpsValidSince == 0) return false;
   return (millis() - smpsValidSince) >= 3000;

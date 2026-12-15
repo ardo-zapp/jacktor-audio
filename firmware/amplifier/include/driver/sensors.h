@@ -23,7 +23,16 @@ struct TempSensorDeviceInfo {
 };
 
 float getVoltageInstant();   // 65V SMPS Voltage (ADS1115 A0, without smoothing)
-float sensorsReadSmpsDirect(); // Direct read from ADS1115 channel 0
+enum class VoltageSampleStatus : uint8_t { Valid, Busy, I2cError, Stale };
+struct VoltageSample {
+  float volts;
+  uint32_t sampledAtMs;
+  VoltageSampleStatus status;
+};
+VoltageSample sensorsGetVoltage(uint8_t channel);
+bool sensorsStartI2cScan();
+bool sensorsTemperatureFault();
+bool sensorsRequestTempScan();
 float getVoltageStandby();   // Standby Power Voltage (ADS1115 A1)
 float getVoltageVdd();       // 3.3V VDD Voltage (ADS1115 A2)
 float getVoltageEsp32();     // ESP32 5V Power Voltage (ADS1115 A3)
@@ -39,7 +48,11 @@ uint64_t sensorsGetRomSmps();
 bool sensorsAssignTempRom(TempSensorRole role, uint64_t rom);
 bool sensorsSwapTempRoles(TempSensorRole roleA, TempSensorRole roleB);
 bool sensorsIsTempOnline(TempSensorRole role);
-size_t sensorsScan1WireBus(TempSensorDeviceInfo* outList, size_t maxCount);
+struct TempSensorScanResult {
+  TempSensorDeviceInfo devices[8];
+  size_t count;
+};
+bool sensorsTakeTempScan(TempSensorScanResult& result);
 
 // ---- Analyzer (FFT 8/16/32/64 band) ----
 void  analyzerGetBytes(uint8_t* out, size_t n);  // 0..255 per band
@@ -47,7 +60,6 @@ void  analyzerGetVu(uint8_t& outVu);             // 0..255 mono VU
 void  sensorsSetAnalyzerEnabled(bool en);        // disable in standby mode
 
 // ---- Voltmeter & RTC Probe ----
-bool  sensorsRecheckAds1115();                   // Probe & re-init ADS1115 I2C
 bool  sensorsRecheckRtc();                       // Re-probe & re-init DS3231 I2C
 bool  sensorsGetTimeISO(char* out, size_t n);    // "YYYY-MM-DDTHH:MM:SSZ"
 bool  sensorsSqwConsumeTick();                   // true if 1 Hz pulse received

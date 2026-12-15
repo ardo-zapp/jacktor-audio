@@ -1,4 +1,4 @@
-#include "power_fault.h"
+#include "power_hw.h"
 #include "main.h"
 #include "config.h"
 #include "cJSON.h"
@@ -11,8 +11,7 @@
 #include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#include "soc/soc.h"
-#include "soc/rtc_cntl_reg.h"
+#include <algorithm>
 
 #include "state.h"
 #include "sensors.h"
@@ -28,6 +27,7 @@ void sendDebugLog(const char* msg);
   #define LOGF(...)  do { \
     char _log_buf[256]; \
     int _n = snprintf(_log_buf, sizeof(_log_buf), __VA_ARGS__); \
+    _n = std::clamp(_n, 0, static_cast<int>(sizeof(_log_buf) - 1)); \
     while (_n > 0 && (_log_buf[_n - 1] == '\n' || _log_buf[_n - 1] == '\r')) { \
       _log_buf[--_n] = '\0'; \
     } \
@@ -226,7 +226,7 @@ volatile int g_appTickStage = 0;
 volatile uint32_t g_lastTickActiveMs = 0;
 
 void appInit() {
-  WRITE_PERI_REG(RTC_CNTL_BROWN_OUT_REG, 0); // Disable brownout detector to prevent false resets from dynamic audio rail dips
+  // ESP-IDF initializes the hardware brownout detector before app_main.
   ensureMainRelayOffRaw();
   ensureSpeakerPinsOffRaw();
   ensureBtPinsOffRaw();
@@ -314,14 +314,10 @@ void appTick() {
         buzzerClick();
 
         bool realPowerOn = powerIsOn();
-        if (powerSmpsHwFaultLatched() || powerSmpsTripLatched()) {
-           LOGF("[MAIN] Button pressed: Clearing latched error state to Standby.\n");
-           powerSetMainRelay(false, PowerChangeReason::Button);
-        } else {
-           LOGF("[MAIN] Button pressed: Toggling power from %s to %s.\n",
-                realPowerOn ? "ON" : "OFF", !realPowerOn ? "ON" : "OFF");
-           powerSetMainRelay(!realPowerOn, PowerChangeReason::Button);
-        }
+        // A retained trip remains visible in standby and does not block a new self-test.
+        LOGF("[MAIN] Button pressed: Toggling power from %s to %s.\n",
+             realPowerOn ? "ON" : "OFF", !realPowerOn ? "ON" : "OFF");
+        powerSetMainRelay(!realPowerOn, PowerChangeReason::Button);
         btnLockoutUntil = now + 800;
 
         powerOn = powerIsOn();
@@ -348,7 +344,7 @@ void appTick() {
     static uint32_t tempNanStartMs = 0;
     bool tempNan = false;
 
-    if (sensorsHasDs18b20() && std::isnan(getHeatsinkC()) && (now > 10000) && !powerIsInitializing()) {
+    if (sensorsTemperatureFault() && (now > 10000) && !powerIsInitializing()) {
         if (tempNanStartMs == 0) tempNanStartMs = now;
         if (now - tempNanStartMs >= 5000) {
             tempNan = true;
@@ -454,6 +450,7 @@ void appTick() {
   buzzTick(now);
   g_appTickStage = 7;
   stateTick();
+  powerHwTick();
   g_appTickStage = 8;
   tm1637Tick();
   g_appTickStage = 9;

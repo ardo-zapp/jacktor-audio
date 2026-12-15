@@ -1,7 +1,8 @@
 /**
  * Jacktor Audio Framework • Modular i18n & Auto-Discovery Engine
- * Copyright (C) 2026 Ardo Zapp. All rights reserved.
- * 
+ * Copyright (C) 2026 Ardo Zapp.
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
  * Automatically discovers all language files (*.json) from /i18n/
  * and provides dynamic language switching with zero page reloads.
  */

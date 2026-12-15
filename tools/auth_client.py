@@ -8,8 +8,20 @@ Handles machine-encrypted local credential persistence, auto-discovery,
 and high-speed direct HTTP communication with jacktor-api (Port 80)
 without requiring SSH (Port 22) or raw serial-bridge TCP (Port 7777).
 
-Copyright (C) 2026 Ardo Zapp. All rights reserved.
-Licensed under Creative Commons Attribution-NonCommercial-ShareAlike 4.0 (CC BY-NC-SA 4.0).
+Copyright (C) 2026 Ardo Zapp.
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
 import os

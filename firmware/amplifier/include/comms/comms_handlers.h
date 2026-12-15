@@ -40,3 +40,5 @@ void handleCmdDeviceInfo(cJSON *item);
 void handleCmdPing(cJSON *item);
 
 #endif // COMMS_HANDLERS_H
+
+void commsHandlersTick();

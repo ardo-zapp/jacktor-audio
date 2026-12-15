@@ -1,10 +1,16 @@
 #pragma once
 #include <cstdint>
 
-void powerFaultInit();
-void powerFaultTick(uint32_t now, bool isRelayOn, bool inSoftstart, float voltage, float cutV, float recV);
+enum class SmpsFaultCause : uint8_t { None, Hardware, Undervoltage, Overvoltage, Sensor };
+enum class SmpsFaultPhase : uint8_t { Standby, Startup, Runtime };
 
-bool powerFaultSmpsIsCutActive();
-bool powerFaultSmpsIsTripLatched();
-void powerFaultSmpsReset();
-void powerFaultSetSmpsCutActive(bool active);
+struct SmpsFaultState {
+  SmpsFaultCause cause = SmpsFaultCause::None;
+  bool latched = false;
+  bool active = false;
+  SmpsFaultPhase phase = SmpsFaultPhase::Standby;
+};
+
+const char* smpsFaultCauseName(SmpsFaultCause cause);
+const char* smpsFaultPhaseName(SmpsFaultPhase phase);
+const char* smpsFaultError(SmpsFaultCause cause);

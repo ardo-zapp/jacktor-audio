@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include "power_fault.h"
 
 enum class PowerState : uint8_t { On, Standby };
 enum class PowerChangeReason : uint8_t { Button, Command, SmpsFaultDetect, FactoryReset };
@@ -33,6 +34,7 @@ bool powerBtFailedPerm();
 void powerClearBtFailedPerm();
 void powerSetBtFailedPerm(bool failed);
 void powerBypassBtInitializing();
+void powerPrepareSelfTest();
 void powerCompleteSelfTest();
 void powerApplyBtHardware();
 bool powerSpkProtectFault();
@@ -40,6 +42,9 @@ bool powerQccProtectFault();
 const char* powerInputModeStr();
 bool powerSmpsTripLatched();
 bool powerSmpsHwFaultLatched();
+void powerTripSmps(SmpsFaultCause cause);
+void powerQualifySmps();
+SmpsFaultState powerGetSmpsFault();
 bool powerOtpFault();
 
 void powerSetRuntimeBypass(bool active);
