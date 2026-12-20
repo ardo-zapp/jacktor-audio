@@ -106,7 +106,7 @@ firmware/amplifier/
 └── test/                  # Host unit tests & mocks
 ```
 
-To override private or board-specific macros (`QCC_BT_*`, `DS18B20_ADDR_*`, `R1_OHMS` / `R2_OHMS`, `SMPS_VOLT_CAL_SCALE`, `V_STBY_OFFSET_V`) without editing tracked files, create `include/config_local.h` (gitignored).
+To override private or board-specific macros (`QCC_BT_*`, `DS18B20_ADDR_*`, `R1_OHMS` / `R2_OHMS`, `SMPS_VOLT_CAL_SCALE`, `V_STBY_OFFSET_V`) without editing tracked files, edit `include/config_local.h` (gitignored). CMake creates this file on first configuration and preserves existing overrides.
 
 ---
 

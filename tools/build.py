@@ -344,6 +344,10 @@ def build_module_zip(project_root: Path, build_dir: Path) -> Path:
                 full_path = Path(root) / file
                 rel_path = full_path.relative_to(mod_dir)
 
+                # Credentials and session tokens belong to the installed device.
+                if rel_path.as_posix() in {"config/auth.conf", "config/session_token"}:
+                    continue
+
                 # Omit symlinks from ZIP archive as customize.sh creates them dynamically on device
                 if os.path.islink(full_path) or full_path.is_symlink():
                     continue

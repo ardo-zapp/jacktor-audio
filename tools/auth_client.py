@@ -184,9 +184,9 @@ class JacktorApiClient:
     def authenticate(cls, host: str = None, port: int = None, interactive: bool = True) -> "JacktorApiClient":
         """
         Auto-discover panel if host not provided, retrieve saved encrypted credentials,
-        verify token, or prompt user once for password and save encrypted token.
+        try saved or default credentials, then prompt only after login failure.
         """
-        cfg = jacktor_config.ensure_config(interactive=interactive)
+        cfg = jacktor_config.ensure_config()
         cfg_user = cfg.get("username", DEFAULT_USERNAME)
         cfg_port = int(port or cfg.get("http_port", DEFAULT_HTTP_PORT))
 
@@ -195,27 +195,7 @@ class JacktorApiClient:
             if not host:
                 raise ConnectionError("Panel Android Jacktor Audio tidak terdeteksi di jaringan.")
 
-        cred_existed = CRED_FILE.is_file()
-        if not cred_existed and interactive and sys.stdin.isatty():
-            try:
-                entered = getpass.getpass(
-                    f"  Password API/Root untuk {cfg_user} [Enter = default]: "
-                )
-            except (KeyboardInterrupt, EOFError):
-                print()
-                entered = ""
-            init_pwd = entered if entered else DEFAULT_PASSWORD
-            try:
-                cls.save_credentials({
-                    "host": host,
-                    "username": cfg_user,
-                    "password": init_pwd,
-                })
-            except OSError:
-                pass
-
         creds = cls.load_saved_credentials()
-        saved_host = creds.get("host")
         saved_user = creds.get("username", cfg_user)
         saved_pass = creds.get("password")
         saved_tok = creds.get("token")

@@ -5256,11 +5256,11 @@ def select_target_interactive():
                 cli_host = sys.argv[2].strip()
         elif arg_lower.startswith(("api:", "tcp:", "ssh:", "adb:", "/dev/", "com")):
             from jacktor_config import ensure_config
-            ensure_config(interactive=sys.stdin.isatty())
+            ensure_config()
             return arg
 
     from jacktor_config import ensure_config
-    ensure_config(interactive=sys.stdin.isatty())
+    ensure_config()
 
     if not target_choice:
         print("=== JACKTOR AUDIO TUI MONITOR ===")

@@ -14,5 +14,7 @@ dependencyResolutionManagement {
     }
 }
 
+apply(from = "../android-sdk.gradle")
+
 rootProject.name = "JacktorAudioBridge"
 include(":app")

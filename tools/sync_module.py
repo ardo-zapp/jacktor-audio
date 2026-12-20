@@ -724,7 +724,7 @@ def main():
         LOCAL_BUSYBOX = LOCAL_MODULE_BIN / "busybox"
         MODULE_APK_DIR = MODULE_DIR / "system" / "priv-app" / "JacktorAudio"
 
-    cfg = jacktor_config.ensure_config(interactive=sys.stdin.isatty())
+    cfg = jacktor_config.ensure_config()
     REMOTE_MODDIR = cfg.get("remote_moddir", REMOTE_MODDIR)
     REMOTE_MODULE_BIN = f"{REMOTE_MODDIR}/system/bin"
     DEFAULT_HTTP_PORT = int(cfg.get("http_port", DEFAULT_HTTP_PORT))

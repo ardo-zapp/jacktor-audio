@@ -225,7 +225,7 @@ python3 tools/upload.py usb --upload-only
 
 ### Remote Panel Flash Procedure (Jacktor API)
 1. Discovers the Android panel dynamically on the local network (UDP beacon / subnet sweep via [`tools/discover.py`](tools/discover.py)).
-2. Authenticates with auto-generated encrypted credentials stored in gitignored `tools/config/credentials.enc` (`JacktorApiClient`). Local host settings in gitignored `tools/config/local_config.json` are auto-generated with defaults (or prompted interactively in a TTY terminal when incomplete).
+2. Authenticates with auto-generated encrypted credentials stored in gitignored `tools/config/credentials.enc` (`JacktorApiClient`). Local host settings in gitignored `tools/config/local_config.json` are auto-generated without prompts. The API requests a password only if saved and default credentials fail.
 3. Uploads `bootloader.bin`, `partitions.bin`, and `amplifier.bin` via HTTP POST (`action=upload_file`) with a shared random transaction ID. Use that same ID for the flash request.
 4. Executes real-time flash streaming via `action=flash_firmware`:
    - Jacktor API acquires exclusive port lock (`/data/local/tmp/jacktor_flashing.lock`).

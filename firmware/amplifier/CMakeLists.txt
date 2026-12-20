@@ -1,3 +1,11 @@
 cmake_minimum_required(VERSION 3.16.0)
+set(local_config "${CMAKE_CURRENT_SOURCE_DIR}/include/config_local.h")
+if(NOT EXISTS "${local_config}")
+    file(WRITE "${local_config}" "#pragma once\n// Optional board overrides. Defaults live in config.h.\n")
+    if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.19")
+        file(CHMOD "${local_config}" PERMISSIONS OWNER_READ OWNER_WRITE)
+    endif()
+endif()
+
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 project(amplifier)

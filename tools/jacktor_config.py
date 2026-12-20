@@ -11,7 +11,6 @@ Override any value without editing source files by either:
 
 import json
 import os
-import sys
 import tempfile
 from pathlib import Path
 
@@ -19,22 +18,18 @@ TOOLS_DIR = Path(__file__).resolve().parent
 CONFIG_DIR = TOOLS_DIR / "config"
 LOCAL_CONFIG_FILE = CONFIG_DIR / "local_config.json"
 
-# Ordered schema: (json_key, env_key, prompt_label, default_value, is_int)
+# Ordered schema: (json_key, env_key, default_value, is_int)
 CONFIG_SCHEMA = (
-    ("username", "JACKTOR_API_USER", "API/SSH Username", "root", False),
-    ("http_port", "JACKTOR_HTTP_PORT", "Panel HTTP Port", 80, True),
-    ("ssh_port", "JACKTOR_SSH_PORT", "Panel SSH Port", 22, True),
-    ("beacon_port", "JACKTOR_BEACON_PORT", "Discovery UDP Beacon Port", 42424, True),
-    ("serial_bridge_port", "JACKTOR_TCP_PORT", "Serial Bridge TCP Port", 7777, True),
-    ("baud_rate", "JACKTOR_BAUD", "ESP32 UART Baud Rate", 921600, True),
-    ("tty_port", "JACKTOR_TTY_PORT", "Local USB Serial Port", "/dev/ttyUSB0", False),
-    ("remote_moddir", "JACKTOR_MODULE_DIR", "Remote Module Directory", "/data/adb/modules/jacktor-audio-framework", False),
-    ("app_package", "JACKTOR_APP_PACKAGE", "Android App Package", "com.jacktor.audiopanel", False),
+    ("username", "JACKTOR_API_USER", "root", False),
+    ("http_port", "JACKTOR_HTTP_PORT", 80, True),
+    ("ssh_port", "JACKTOR_SSH_PORT", 22, True),
+    ("beacon_port", "JACKTOR_BEACON_PORT", 42424, True),
+    ("serial_bridge_port", "JACKTOR_TCP_PORT", 7777, True),
+    ("baud_rate", "JACKTOR_BAUD", 921600, True),
+    ("tty_port", "JACKTOR_TTY_PORT", "/dev/ttyUSB0", False),
+    ("remote_moddir", "JACKTOR_MODULE_DIR", "/data/adb/modules/jacktor-audio-framework", False),
+    ("app_package", "JACKTOR_APP_PACKAGE", "com.jacktor.audiopanel", False),
 )
-
-# Concise subset prompted interactively when local_config.json is missing/incomplete.
-# Remaining keys are auto-filled with their defaults unless explicitly listed in required_keys.
-INTERACTIVE_PROMPT_KEYS = ("username", "http_port", "ssh_port", "baud_rate", "tty_port")
 
 _SCHEMA_BY_KEY = {row[0]: row for row in CONFIG_SCHEMA}
 
@@ -147,7 +142,7 @@ def _has_valid_value(cfg: dict, json_key: str) -> bool:
     if val is None or val == "":
         return False
     spec = _SCHEMA_BY_KEY.get(json_key)
-    if spec and spec[4]:
+    if spec and spec[3]:
         if isinstance(val, bool):
             return False
         if isinstance(val, int):
@@ -162,84 +157,28 @@ def _has_valid_value(cfg: dict, json_key: str) -> bool:
     return isinstance(val, str)
 
 
-def ensure_config(required_keys=None, interactive: bool = True) -> dict:
-    """
-    Ensure tools/config/local_config.json exists and contains all required keys.
-
-    - Interactive TTY: prompts user for missing keys (Enter accepts default) and auto-saves.
-    - Non-interactive: auto-generates missing keys from env vars or defaults silently.
-    """
+def ensure_config() -> dict:
+    """Fill missing settings without prompting. Environment overrides win at runtime."""
     cfg = _load_local_config()
-    keys_to_check = (
-        tuple(row[0] for row in CONFIG_SCHEMA)
-        if required_keys is None
-        else tuple(required_keys)
-    )
-    missing = [k for k in keys_to_check if not _has_valid_value(cfg, k)]
-
-    if LOCAL_CONFIG_FILE.is_file() and not missing:
-        _refresh_globals(cfg)
-        return cfg
-
-    use_prompt = bool(interactive and sys.stdin.isatty())
-    if use_prompt:
-        print("[CONFIG] Konfigurasi lokal belum lengkap (tools/config/local_config.json).")
-        print("[CONFIG] Tekan Enter untuk menggunakan nilai default.")
-
-    for json_key, env_key, label, default_val, is_int in CONFIG_SCHEMA:
-        if _has_valid_value(cfg, json_key):
-            if is_int and isinstance(cfg[json_key], str):
-                cfg[json_key] = int(cfg[json_key])
-            continue
-
-        env_val = os.getenv(env_key)
-        if env_val is not None and env_val != "":
-            if is_int:
-                try:
-                    cfg[json_key] = int(env_val)
-                    continue
-                except ValueError:
-                    pass
-            else:
-                cfg[json_key] = env_val
-                continue
-
-        should_prompt = use_prompt and json_key in missing and (
-            required_keys is not None or json_key in INTERACTIVE_PROMPT_KEYS
-        )
-        if should_prompt:
-            while True:
-                try:
-                    raw = input(f"  {label} [{default_val}]: ").strip()
-                except (EOFError, KeyboardInterrupt):
-                    print()
-                    cfg[json_key] = default_val
-                    break
-
-                if not raw:
-                    cfg[json_key] = default_val
-                    break
-
-                if is_int:
-                    try:
-                        cfg[json_key] = int(raw)
-                        break
-                    except ValueError:
-                        print("  [!] Masukkan angka bulat yang valid.")
-                        continue
-                cfg[json_key] = raw
-                break
-        else:
-            cfg[json_key] = default_val
-
-    # Never persist plaintext password in local_config.json
+    changed = "password" in cfg
     cfg.pop("password", None)
-    try:
-        save_local_config(cfg)
-        if use_prompt:
-            print("[CONFIG] Konfigurasi disimpan ke tools/config/local_config.json")
-    except OSError:
-        pass
+    effective = {}
+    for key, env_key, default, is_int in CONFIG_SCHEMA:
+        if not _has_valid_value(cfg, key):
+            cfg[key] = default
+            changed = True
+        value = os.getenv(env_key) or cfg[key]
+        try:
+            effective[key] = int(value) if is_int else value
+        except ValueError:
+            effective[key] = int(cfg[key])
+
+    if changed:
+        try:
+            save_local_config(cfg)
+        except OSError:
+            # Read-only checkouts can still use the in-memory defaults.
+            pass
 
     _refresh_globals(cfg)
-    return cfg
+    return effective

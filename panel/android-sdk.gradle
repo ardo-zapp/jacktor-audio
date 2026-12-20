@@ -1,0 +1,13 @@
+// Both Android projects can use an installed SDK without opening Android Studio.
+def local = new File(settingsDir, 'local.properties')
+if (!local.exists()) {
+    def home = System.getProperty('user.home')
+    def sdk = [System.getenv('ANDROID_HOME'), System.getenv('ANDROID_SDK_ROOT'),
+               "$home/Android/Sdk", "$home/Library/Android/sdk",
+               "$home/AppData/Local/Android/Sdk"].find { it && new File(it, 'platforms').isDirectory() }
+    if (sdk && local.createNewFile()) {
+        def props = new Properties()
+        props.setProperty('sdk.dir', sdk.toString())
+        local.withOutputStream { props.store(it, 'Generated Android SDK location') }
+    }
+}

@@ -9,6 +9,8 @@ The `panel/` directory is cleanly separated into **4 focused directories**:
 | [`universal/`](universal/) | **Universal Root + APatch/AAPatch/GKI Module** — vendor-neutral, conditional GKI `usb-serial.kpm`, NO vendor tweaks, NO `.img` | `80` |
 | [`realme-bengal/`](realme-bengal/) | **Realme C15 (`RMX2195` / `RECE4244` / `bengal`) Exclusive** — vendor tweaks, Linux 4.19 `usb-serial.kpm`, patched `.img` | `80` |
 
+Gradle creates a missing `local.properties` in the launcher and bridge projects when it finds an installed Android SDK through `ANDROID_HOME`, `ANDROID_SDK_ROOT`, or the standard user directory on Linux, macOS, or Windows. Existing files are preserved.
+
 ## Feature & Installation Matrix
 
 | Feature | `bridge` (Non-Root) | `bridge` (Shizuku / Std Root) | `universal` (Root+APatch/GKI) | `realme-bengal` (RMX2195) |

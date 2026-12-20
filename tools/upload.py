@@ -292,7 +292,7 @@ def run_upload():
 
     args = parser.parse_args()
 
-    cfg = jacktor_config.ensure_config(interactive=sys.stdin.isatty())
+    cfg = jacktor_config.ensure_config()
     global DEFAULT_BAUD_RATE, DEFAULT_HTTP_PORT, DEFAULT_TTY_PORT
     DEFAULT_BAUD_RATE = int(cfg.get("baud_rate", DEFAULT_BAUD_RATE))
     DEFAULT_HTTP_PORT = 8080 if args.profile == "bridge" else int(cfg.get("http_port", DEFAULT_HTTP_PORT))
