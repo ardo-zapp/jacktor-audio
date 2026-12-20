@@ -10,7 +10,7 @@ This directory contains the automation build engines, interactive telemetry TUI 
 | :--- | :--- | :--- |
 | **[`build.py`](build.py)** | Linux Host | **Unified Project Build Engine**: Compiles the KPM kernel driver (`usb-serial.kpm`), all ARM64 native binaries ([`panel/realme-bengal/bin/`](../panel/realme-bengal/bin/): `jacktor-api`, `serial-bridge`, `esputil`, `socat`, etc.), ESP32 firmware (`amplifier.bin`), and packages the Android root framework module (`jacktor-framework.zip`) into `/build/`. |
 | **[`auth_client.py`](auth_client.py)** | Linux, macOS, Windows | **Jacktor API Client & Crypto Engine**: High-performance HTTP client for Jacktor API (Port 80) with machine-unique encrypted credential storage (`tools/config/credentials.enc`), LAN discovery, real-time SSE telemetry streaming, firmware uploading, and remote flashing control. |
-| **[`cmd.py`](cmd.py)** | Linux, macOS, Windows | **Interactive 3-Zone Curses TUI Monitor**: 30 Hz telemetry console, Dual Stereo 16/32/64-band KissFFT Spectrum Analyzer (`ana-page`), segmented LED VU meters, direct Jacktor API streaming (`ApiSerialBridge` Port 80) or local USB, and live amplifier command dispatching. |
+| **[`cmd.py`](cmd.py)** | Linux, macOS, Windows | **Interactive 3-Zone Curses TUI Monitor**: 20 Hz telemetry console, Dual Stereo 8/16/24/32/64-band KissFFT Spectrum Analyzer (`ana-page`), segmented LED VU meters, direct Jacktor API streaming (`ApiSerialBridge` Port 80) or local USB, and live amplifier command dispatching. |
 | **[`upload.py`](upload.py)** | Linux, macOS, Windows | **Firmware Flasher**: Compiles and flashes ESP32 Amplifier firmware either via **Direct USB** or **over Jacktor API (Port 80)** at 921,600 bps with real-time byte-level progress streaming, coordinating device locks and `serial-bridge` lifecycle automatically. |
 | **[`sync_module.py`](sync_module.py)** | Host PC (via SSH) | **Unified Framework & BusyBox Synchronizer**: Differential rsync (with SCP fallback) pushing modified module assets (WebUI, configs, daemons, system overlays) to `/data/adb/modules/jacktor-audio-framework/`, excluding `META-INF`, restarting `httpd` on changes, and managing BusyBox NDK symlinks (`--busybox`). |
 | **[`discover.py`](discover.py)** | Host PC | **LAN Auto-Discovery Engine**: Detects the Android panel automatically via UDP broadcast beacons (Port 42424) and multi-subnet sweeps (HTTP Port 80), providing authenticated OpenSSH sessions (`SshSession`). |
@@ -31,7 +31,7 @@ The Jacktor Audio platform operates on dedicated, non-overlapping ports:
 +------+-----------+-------------------------+----------------------------+
 | 80   | HTTP(S)   | BusyBox httpd           | Unified WebUI (webroot/)   |
 |      |           | + CGI (/cgi-bin/jacktor-api) | & REST/SSE Telemetry API |
-| 7777 | TCP       | serial-bridge (socat)   | Raw UART Multiplexer       |
+| 7777 | TCP       | serial-bridge           | Raw UART Multiplexer       |
 | 22   | SSH       | opensshd (sshd)         | System Administration      |
 | 42424| UDP       | busybox nc (Beacon)     | Subnet Auto-Discovery     |
 +------+-----------+-------------------------+----------------------------+
@@ -106,7 +106,7 @@ An interactive 3-zone curses console monitor optimized for standard and mobile/T
 - **Fixed Header**: Power status (ON/OFF), SMPS voltage, temperatures, rail health, and TX/RX data rates.
 - **Scrollable Log Area**: Auto-scroll of live TX, RX, and ACK frames.
 - **Clean Segmented VU Meter**: Footer stereo VU meter with discrete segment blocks (`■`) and independent Left vs Right channel rendering without distracting vertical divider lines.
-- **Audio Spectrum Analyzer (`ana-page`)**: 16/32/64-band KissFFT real-time visualizer with gravity decay, peak-hold decay, and stereo balance monitoring. Only active in amplifier runtime mode.
+- **Audio Spectrum Analyzer (`ana-page`)**: 8/16/24/32/64-band KissFFT real-time visualizer with gravity decay, peak-hold decay, and stereo balance monitoring. Only active in amplifier runtime mode.
 - **Direct Jacktor API Streaming (`ApiSerialBridge`)**: Streams telemetry over HTTP Server-Sent Events (SSE) `/cgi-bin/jacktor-api?action=stream` at Port 80, eliminating port lock contention with automatic reconnection.
 - **Explicit Connection Targets**:
   - `1. USB (Direct USB serial) [DEFAULT]`
@@ -185,3 +185,12 @@ python3 tools/sync_module.py [PANEL_IP] --force
 # Sync BusyBox NDK binary and re-generate symlinks:
 python3 tools/sync_module.py [PANEL_IP] --busybox
 ```
+
+
+## Transport and credentials
+
+Install `cryptography` for local credential storage. The v3 format uses a random 16-byte salt, PBKDF2-HMAC-SHA256 (600,000 iterations) and Fernet authenticated encryption. Valid legacy files migrate on read. Machine identifiers are reproducible by local users with sufficient access. Restrict access to the account and credentials file.
+
+The panel client authenticates with HTTP `jacktor-api` on port 80. The same 32-character random hexadecimal transaction ID accompanies each upload and the final flash request. The bridge resumes at 921,600 bps with no automatic power-on. SSE carries the 20 Hz `rt` stream and 1 Hz `hz1` diagnostics. The CLI merges indexed command categories, renders the newest spectrum and marks readings unknown after three seconds of silence.
+
+Development sync preserves runtime configuration. Only `httpd.conf`, `audio-deviceidle.xml` and `jitter-reducer-functions.shlib` are distributed from `config/`. Release signing uses `JACKTOR_RELEASE_STORE_FILE`, `JACKTOR_RELEASE_STORE_PASSWORD`, `JACKTOR_RELEASE_KEY_ALIAS` and `JACKTOR_RELEASE_KEY_PASSWORD`. Without the release store, the release APK remains unsigned and sync skips it.

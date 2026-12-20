@@ -1,3 +1,4 @@
+#include "status_lock.h"
 #include "analyzer.h"
 #include "config.h"
 #include "FFT.h"
@@ -1024,6 +1025,7 @@ void analyzerTask(void *) {
 
   for (;;) {
     vTaskDelay(pdMS_TO_TICKS(2));
+    std::unique_lock<std::recursive_mutex> lock(analyzerMutex);
 
     if (!adcReady) {
       sampleCount = 0;
@@ -1035,6 +1037,7 @@ void analyzerTask(void *) {
       std::memset(bandLevelsL, 0, sizeof(bandLevelsL));
       std::memset(bandLevelsR, 0, sizeof(bandLevelsR));
       std::memset(bandLevels, 0, sizeof(bandLevels));
+      lock.unlock();
       vTaskDelay(pdMS_TO_TICKS(10));
       continue;
     }
@@ -1060,6 +1063,7 @@ void analyzerTask(void *) {
       std::memset(bandLevelsL, 0, sizeof(bandLevelsL));
       std::memset(bandLevelsR, 0, sizeof(bandLevelsR));
       std::memset(bandLevels, 0, sizeof(bandLevels));
+      lock.unlock();
       vTaskDelay(pdMS_TO_TICKS(10));
       continue;
     }
@@ -1100,7 +1104,7 @@ void validateSettings() {
 
 }
 
-void analyzerLoadFromNvs() {
+void analyzerLoadFromNvs() { StatusGuard guard(analyzerMutex);
   nvs_handle_t handle;
   if (nvs_open(kNvsNs, NVS_READONLY, &handle) == ESP_OK) {
     size_t len = sizeof(mode);
@@ -1123,7 +1127,7 @@ void analyzerLoadFromNvs() {
   validateSettings();
 }
 
-void analyzerSaveToNvs() {
+void analyzerSaveToNvs() { StatusGuard guard(analyzerMutex);
   nvs_handle_t handle;
   if (nvs_open(kNvsNs, NVS_READWRITE, &handle) == ESP_OK) {
     nvs_set_str(handle, kNvsKeyMode, mode);
@@ -1139,7 +1143,7 @@ void analyzerSaveToNvs() {
   }
 }
 
-void analyzerInit() {
+void analyzerInit() { StatusGuard guard(analyzerMutex);
   validateSettings();
 
   std::memset(bandLevelsL, 0, sizeof(bandLevelsL));
@@ -1155,7 +1159,7 @@ void analyzerInit() {
   if (!adcReady) adcReady = setupAdc();
 }
 
-void analyzerStartCore0() {
+void analyzerStartCore0() { StatusGuard guard(analyzerMutex);
   if (taskHandle) return;
   if (!adcReady) adcReady = setupAdc();
   if (!adcReady) {
@@ -1173,7 +1177,7 @@ void analyzerStartCore0() {
   }
 }
 
-void analyzerStop() {
+void analyzerStop() { StatusGuard guard(analyzerMutex);
   enabled = false;
 
   if (taskHandle) {
@@ -1193,7 +1197,7 @@ void analyzerStop() {
   }
 }
 
-void analyzerSetMode(const char *m) {
+void analyzerSetMode(const char *m) { StatusGuard guard(analyzerMutex);
   if (!m) return;
 
   if (std::strcmp(m, "off") == 0 || std::strcmp(m, "vu") == 0 || std::strcmp(m, "fft") == 0) {
@@ -1201,7 +1205,7 @@ void analyzerSetMode(const char *m) {
   }
 }
 
-void analyzerSetBands(uint8_t bands) {
+void analyzerSetBands(uint8_t bands) { StatusGuard guard(analyzerMutex);
   if (bands == WS_BANDS_8 || bands == WS_BANDS_16 || bands == WS_BANDS_24 || 
       bands == WS_BANDS_32 || bands == WS_BANDS_64) {
     bandsLen = bands;
@@ -1210,21 +1214,21 @@ void analyzerSetBands(uint8_t bands) {
   }
 }
 
-void analyzerSetUpdateMs(uint16_t ms) {
+void analyzerSetUpdateMs(uint16_t ms) { StatusGuard guard(analyzerMutex);
   if (ms < ANALYZER_MIN_UPDATE_MS) ms = ANALYZER_MIN_UPDATE_MS;
   if (ms > ANALYZER_MAX_UPDATE_MS) ms = ANALYZER_MAX_UPDATE_MS;
   updateMs = ms;
 }
 
-void analyzerSetGainL(float g) { gainL = (g < 0.0f) ? 0.0f : g; }
-void analyzerSetGainR(float g) { gainR = (g < 0.0f) ? 0.0f : g; }
-void analyzerSetNoiseL(float n) { noiseL = (n < 0.0f) ? 0.0f : n; }
-void analyzerSetNoiseR(float n) { noiseR = (n < 0.0f) ? 0.0f : n; }
-float analyzerGetGainL() { return gainL; }
-float analyzerGetGainR() { return gainR; }
-float analyzerGetNoiseL() { return noiseL; }
-float analyzerGetNoiseR() { return noiseR; }
-void analyzerResetGainNoise() {
+void analyzerSetGainL(float g) { StatusGuard guard(analyzerMutex); gainL = (g < 0.0f) ? 0.0f : g; }
+void analyzerSetGainR(float g) { StatusGuard guard(analyzerMutex); gainR = (g < 0.0f) ? 0.0f : g; }
+void analyzerSetNoiseL(float n) { StatusGuard guard(analyzerMutex); noiseL = (n < 0.0f) ? 0.0f : n; }
+void analyzerSetNoiseR(float n) { StatusGuard guard(analyzerMutex); noiseR = (n < 0.0f) ? 0.0f : n; }
+float analyzerGetGainL() { StatusGuard guard(analyzerMutex); return gainL; }
+float analyzerGetGainR() { StatusGuard guard(analyzerMutex); return gainR; }
+float analyzerGetNoiseL() { StatusGuard guard(analyzerMutex); return noiseL; }
+float analyzerGetNoiseR() { StatusGuard guard(analyzerMutex); return noiseR; }
+void analyzerResetGainNoise() { StatusGuard guard(analyzerMutex);
   gainL = 1.0f;
   gainR = 1.0f;
   noiseL = 0.0f;
@@ -1252,7 +1256,7 @@ void analyzerResetGainNoise() {
   }
 }
 
-void analyzerSetTestChannel(uint8_t chMode) {
+void analyzerSetTestChannel(uint8_t chMode) { StatusGuard guard(analyzerMutex);
   testChMode = (chMode <= 2) ? chMode : 0;
   if (testChMode == 1) {
     vuLevelR = 0;
@@ -1263,11 +1267,11 @@ void analyzerSetTestChannel(uint8_t chMode) {
   }
 }
 
-uint8_t analyzerGetTestChannel() {
+uint8_t analyzerGetTestChannel() { StatusGuard guard(analyzerMutex);
   return testChMode;
 }
 
-void analyzerCalibrateAdc() {
+void analyzerCalibrateAdc() { StatusGuard guard(analyzerMutex);
     if (!adcReady || !adc_handle) return;
 
     double sumR = 0, sumL = 0;
@@ -1282,7 +1286,8 @@ void analyzerCalibrateAdc() {
 
     uint8_t calibBuf[256 * sizeof(adc_digi_output_data_t)];
     uint16_t totalCounts = 0;
-    while (totalCounts < kCalibSamples) {
+    const auto started = millis();
+    while (totalCounts < kCalibSamples && millis() - started < 1000) {
         uint32_t bytes_read = 0;
         if (adc_continuous_read(adc_handle, calibBuf, sizeof(calibBuf), &bytes_read, 50) == ESP_OK && bytes_read > 0) {
             size_t n = bytes_read / sizeof(adc_digi_output_data_t);
@@ -1333,7 +1338,7 @@ void analyzerCalibrateAdc() {
     commsLog("info", msg);
 }
 
-void analyzerSetEnabled(bool en) {
+void analyzerSetEnabled(bool en) { StatusGuard guard(analyzerMutex);
   enabled = en;
   if (!enabled) {
     sampleCount = 0;
@@ -1351,25 +1356,25 @@ void analyzerSetEnabled(bool en) {
 
 static const uint8_t kZeroBands[64] = {0};
 
-uint8_t analyzerGetBandsLen() { return bandsLen; }
-const uint8_t *analyzerGetBands() { return enabled ? bandLevels : kZeroBands; }
-const uint8_t *analyzerGetBandsL() { return enabled ? bandLevelsL : kZeroBands; }
-const uint8_t *analyzerGetBandsR() { return enabled ? bandLevelsR : kZeroBands; }
-uint8_t analyzerGetVu() { return enabled ? vuLevel : 0; }
-uint8_t analyzerGetVuL() { return enabled ? vuLevelL : 0; }
-uint8_t analyzerGetVuR() { return enabled ? vuLevelR : 0; }
-void analyzerGetVu(uint8_t& outVuL, uint8_t& outVuR) { outVuL = enabled ? vuLevelL : 0; outVuR = enabled ? vuLevelR : 0; }
-bool analyzerIsClipping() { return enabled ? isClipping : false; }
-const char *analyzerGetMode() { return mode; }
-uint16_t analyzerGetUpdateMs() { return updateMs; }
-bool analyzerEnabled() { return enabled; }
-uint32_t analyzerGetClippingCount() { return clippingCount; }
-void analyzerResetClippingCount() { clippingCount = 0; }
+uint8_t analyzerGetBandsLen() { StatusGuard guard(analyzerMutex); return bandsLen; }
+const uint8_t *analyzerGetBands() { StatusGuard guard(analyzerMutex); return enabled ? bandLevels : kZeroBands; }
+const uint8_t *analyzerGetBandsL() { StatusGuard guard(analyzerMutex); return enabled ? bandLevelsL : kZeroBands; }
+const uint8_t *analyzerGetBandsR() { StatusGuard guard(analyzerMutex); return enabled ? bandLevelsR : kZeroBands; }
+uint8_t analyzerGetVu() { StatusGuard guard(analyzerMutex); return enabled ? vuLevel : 0; }
+uint8_t analyzerGetVuL() { StatusGuard guard(analyzerMutex); return enabled ? vuLevelL : 0; }
+uint8_t analyzerGetVuR() { StatusGuard guard(analyzerMutex); return enabled ? vuLevelR : 0; }
+void analyzerGetVu(uint8_t& outVuL, uint8_t& outVuR) { StatusGuard guard(analyzerMutex); outVuL = enabled ? vuLevelL : 0; outVuR = enabled ? vuLevelR : 0; }
+bool analyzerIsClipping() { StatusGuard guard(analyzerMutex); return enabled ? isClipping : false; }
+const char *analyzerGetMode() { StatusGuard guard(analyzerMutex); return mode; }
+uint16_t analyzerGetUpdateMs() { StatusGuard guard(analyzerMutex); return updateMs; }
+bool analyzerEnabled() { StatusGuard guard(analyzerMutex); return enabled; }
+uint32_t analyzerGetClippingCount() { StatusGuard guard(analyzerMutex); return clippingCount; }
+void analyzerResetClippingCount() { StatusGuard guard(analyzerMutex); clippingCount = 0; }
 
 float    analyzerGetDiagMaxMagL() { return diagMaxMagL; }
 float    analyzerGetDiagMaxMagR() { return diagMaxMagR; }
-uint16_t analyzerGetDiagMaxBucketL() { return diagMaxBucketL; }
-uint16_t analyzerGetDiagMaxBucketR() { return diagMaxBucketR; }
+uint16_t analyzerGetDiagMaxBucketL() { StatusGuard guard(analyzerMutex); return diagMaxBucketL; }
+uint16_t analyzerGetDiagMaxBucketR() { StatusGuard guard(analyzerMutex); return diagMaxBucketR; }
 bool     analyzerGetGateOpenL() { return gateOpenL; }
 bool     analyzerGetGateOpenR() { return gateOpenR; }
 float    analyzerGetDiagThrL() { return diagThrL; }
@@ -1378,33 +1383,33 @@ float    analyzerGetDcOffsetL() { return lastDcOffsetL; }
 float    analyzerGetDcOffsetR() { return lastDcOffsetR; }
 float    analyzerGetP2pL() { return lastP2pL; }
 float    analyzerGetP2pR() { return lastP2pR; }
-uint32_t analyzerGetSamplesR() { return totalSamplesR; }
-uint32_t analyzerGetSamplesL() { return totalSamplesL; }
+uint32_t analyzerGetSamplesR() { StatusGuard guard(analyzerMutex); return totalSamplesR; }
+uint32_t analyzerGetSamplesL() { StatusGuard guard(analyzerMutex); return totalSamplesL; }
 int16_t  analyzerGetRawR0() { return ringBufR ? ringBufR[(writeIdxR + kSampleBlock - 1) & (kSampleBlock - 1)] : -1; }
 int16_t  analyzerGetRawL0() { return ringBufL ? ringBufL[(writeIdxL + kSampleBlock - 1) & (kSampleBlock - 1)] : -1; }
 
 #else
 
-void analyzerLoadFromNvs() {}
-void analyzerSaveToNvs() {}
-void analyzerInit() {}
-void analyzerStartCore0() {}
-void analyzerStop() {}
-void analyzerSetMode(const char *) {}
-void analyzerSetBands(uint8_t) {}
-void analyzerSetUpdateMs(uint16_t) {}
-void analyzerSetEnabled(bool) {}
-uint8_t analyzerGetBandsLen() { return 0; }
-const uint8_t *analyzerGetBands() { return nullptr; }
-uint8_t analyzerGetVu() { return 0; }
-const char *analyzerGetMode() { return "off"; }
-uint16_t analyzerGetUpdateMs() { return 0; }
-bool analyzerEnabled() { return false; }
+void analyzerLoadFromNvs() { StatusGuard guard(analyzerMutex);}
+void analyzerSaveToNvs() { StatusGuard guard(analyzerMutex);}
+void analyzerInit() { StatusGuard guard(analyzerMutex);}
+void analyzerStartCore0() { StatusGuard guard(analyzerMutex);}
+void analyzerStop() { StatusGuard guard(analyzerMutex);}
+void analyzerSetMode(const char *) { StatusGuard guard(analyzerMutex);}
+void analyzerSetBands(uint8_t) { StatusGuard guard(analyzerMutex);}
+void analyzerSetUpdateMs(uint16_t) { StatusGuard guard(analyzerMutex);}
+void analyzerSetEnabled(bool) { StatusGuard guard(analyzerMutex);}
+uint8_t analyzerGetBandsLen() { StatusGuard guard(analyzerMutex); return 0; }
+const uint8_t *analyzerGetBands() { StatusGuard guard(analyzerMutex); return nullptr; }
+uint8_t analyzerGetVu() { StatusGuard guard(analyzerMutex); return 0; }
+const char *analyzerGetMode() { StatusGuard guard(analyzerMutex); return "off"; }
+uint16_t analyzerGetUpdateMs() { StatusGuard guard(analyzerMutex); return 0; }
+bool analyzerEnabled() { StatusGuard guard(analyzerMutex); return false; }
 
 float    analyzerGetDiagMaxMagL() { return 0.0f; }
 float    analyzerGetDiagMaxMagR() { return 0.0f; }
-uint16_t analyzerGetDiagMaxBucketL() { return 0; }
-uint16_t analyzerGetDiagMaxBucketR() { return 0; }
+uint16_t analyzerGetDiagMaxBucketL() { StatusGuard guard(analyzerMutex); return 0; }
+uint16_t analyzerGetDiagMaxBucketR() { StatusGuard guard(analyzerMutex); return 0; }
 bool     analyzerGetGateOpenL() { return false; }
 bool     analyzerGetGateOpenR() { return false; }
 float    analyzerGetDiagThrL() { return 0.0f; }
@@ -1413,8 +1418,8 @@ float    analyzerGetDcOffsetL() { return 0.0f; }
 float    analyzerGetDcOffsetR() { return 0.0f; }
 float    analyzerGetP2pL() { return 0.0f; }
 float    analyzerGetP2pR() { return 0.0f; }
-uint32_t analyzerGetSamplesR() { return 0; }
-uint32_t analyzerGetSamplesL() { return 0; }
+uint32_t analyzerGetSamplesR() { StatusGuard guard(analyzerMutex); return 0; }
+uint32_t analyzerGetSamplesL() { StatusGuard guard(analyzerMutex); return 0; }
 int16_t  analyzerGetRawR0() { return -1; }
 int16_t  analyzerGetRawL0() { return -1; }
 

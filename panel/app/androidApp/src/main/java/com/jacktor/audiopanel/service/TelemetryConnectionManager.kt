@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.LocalSocket
 import android.net.LocalSocketAddress
 import android.util.Log
+import kotlinx.coroutines.async
 import com.jacktor.audiopanel.model.TelemetryPacket
 import com.jacktor.audiopanel.parser.TelemetryParser
 import com.jacktor.audiopanel.repository.AmplifierRepository
@@ -84,7 +85,9 @@ class TelemetryConnectionManager(
     @Volatile
     private var lastPacketReceivedTimestampMs: Long = 0L
 
-    private val rxBuffer = StringBuilder(8192)
+    @Volatile private var generation = 0L
+    @Volatile private var attempt = 0L
+    private var activeHttp: java.net.HttpURLConnection? = null
     private val txLock = Any()
 
     val tcpHost: String
@@ -123,31 +126,18 @@ class TelemetryConnectionManager(
         }
     }
 
-    private fun preloadCachedTelemetry() {
-        try {
-            val cacheFile = File("/data/local/tmp/amp_telemetry.json")
-            if (cacheFile.exists() && cacheFile.canRead()) {
-                val text = cacheFile.readText()
-                val pkt = TelemetryParser.parseLine(text)
-                if (pkt != null) {
-                    repository?.processPacket(pkt)
-                    _telemetryFlow.tryEmit(pkt)
-                }
-            }
-        } catch (_: Exception) {
-        }
-    }
-
+    @Synchronized
     fun connectToSerialBridge() {
+        val owner = ++generation
+        ++attempt
         connectionJob?.cancel()
         heartbeatJob?.cancel()
         closeSocketsOnly()
 
         connectionJob = scope.launch {
-            preloadCachedTelemetry()
             var failCount = 0
 
-            while (isActive) {
+            while (isActive && owner == generation) {
                 if (isMaintenanceMode()) {
                     _isConnected.value = false
                     _statusMessage.value = "MAINTENANCE: Firmware update in progress..."
@@ -165,14 +155,13 @@ class TelemetryConnectionManager(
                     preferredMode
                 }
 
-                _connectionMode.value = modeToTry
-
-                val success = when (modeToTry) {
-                    ConnectionMode.JACKTOR_API -> connectAndReadApiStream()
-                    ConnectionMode.SERIAL_BRIDGE_UNIX -> connectAndReadUnix()
-                    ConnectionMode.SERIAL_BRIDGE_TCP -> connectAndReadTcp()
+                val id = synchronized(this@TelemetryConnectionManager) {
+                    if (owner != generation) return@launch
+                    _connectionMode.value = modeToTry
+                    ++attempt
                 }
-
+                val success = connectAndRead(modeToTry, id)
+                if (owner != generation) return@launch
                 if (!success) {
                     failCount++
                     if (failCount == 1 || failCount % 4 == 0) {
@@ -187,140 +176,90 @@ class TelemetryConnectionManager(
         }
     }
 
-    private suspend fun connectAndReadApiStream(): Boolean {
+    private suspend fun connectAndRead(mode: ConnectionMode, id: Long): Boolean {
+        var http: java.net.HttpURLConnection? = null
+        var tcp: Socket? = null
+        var unix: LocalSocket? = null
         return try {
-            _statusMessage.value = "Connecting to Jacktor API (http://127.0.0.1:80)..."
-            val url = java.net.URL("http://127.0.0.1/cgi-bin/jacktor-api?action=stream")
-            val conn = (url.openConnection() as java.net.HttpURLConnection).apply {
-                connectTimeout = 3000
-                readTimeout = 12000
-                requestMethod = "GET"
-                setRequestProperty("Accept", "text/event-stream")
-            }
-            conn.connect()
-
-            if (conn.responseCode != 200) {
-                conn.disconnect()
-                return false
-            }
-
-            val stream = conn.inputStream
-            activeInputStream = stream
-            _isConnected.value = true
-            _statusMessage.value = "ONLINE via Jacktor API"
-
-            startHeartbeatLoop()
-            sendInitialHandshake()
-
-            val reader = java.io.BufferedReader(java.io.InputStreamReader(stream, Charsets.UTF_8))
-            var line: String?
-            var latestRtLine: String? = null
-
-            while (kotlinx.coroutines.currentCoroutineContext().isActive && _isConnected.value) {
-                line = reader.readLine() ?: break
-                val trimmed = line.trim()
-                if (trimmed.startsWith("data: ")) {
-                    val rawJson = trimmed.substring(6).trim()
-                    if (rawJson.isNotEmpty()) {
-                        lastPacketReceivedTimestampMs = System.currentTimeMillis()
-                        _isAmpAlive.value = true
-
-                        if (rawJson.contains("\"rt\":")) {
-                            latestRtLine = rawJson
-                        } else {
-                            val packet = TelemetryParser.parseLine(rawJson)
-                            if (packet != null) {
-                                repository?.processPacket(packet)
-                                _telemetryFlow.tryEmit(packet)
-                            }
-                        }
+            val stream = when (mode) {
+                ConnectionMode.JACKTOR_API -> {
+                    val conn = java.net.URL("http://localhost/cgi-bin/jacktor-api?action=stream")
+                        .openConnection() as java.net.HttpURLConnection
+                    http = conn
+                    conn.connectTimeout = 3000
+                    conn.readTimeout = 8000
+                    conn.setRequestProperty("Accept", "text/event-stream")
+                    PanelSession.authorize(conn)
+                    if (conn.responseCode != 200 || conn.contentType?.startsWith("text/event-stream") != true) {
+                        PanelSession.invalidate()
+                        return false
                     }
-                } else if (trimmed.isEmpty() && latestRtLine != null) {
-                    val packet = TelemetryParser.parseLine(latestRtLine)
-                    if (packet != null) {
-                        repository?.processPacket(packet)
-                        _telemetryFlow.tryEmit(packet)
-                    }
-                    latestRtLine = null
+                    conn.inputStream
+                }
+                ConnectionMode.SERIAL_BRIDGE_TCP -> {
+                    val socket = Socket()
+                    tcp = socket
+                    socket.connect(InetSocketAddress(tcpHost, tcpPort), 2500)
+                    socket.soTimeout = 8000
+                    socket.tcpNoDelay = true
+                    socket.keepAlive = true
+                    socket.getInputStream()
+                }
+                ConnectionMode.SERIAL_BRIDGE_UNIX -> {
+                    val socket = LocalSocket()
+                    unix = socket
+                    socket.connect(LocalSocketAddress(unixSocketPath, LocalSocketAddress.Namespace.FILESYSTEM))
+                    socket.soTimeout = 8000
+                    socket.inputStream
                 }
             }
-            true
+            synchronized(this) {
+                if (id != attempt) return false
+                tcpSocket = tcp
+                unixSocket = unix
+                activeHttp = http
+                activeInputStream = stream
+                activeOutputStream = tcp?.getOutputStream() ?: unix?.outputStream
+                lastPacketReceivedTimestampMs = 0L
+                _isConnected.value = true
+                _statusMessage.value = "ONLINE via $mode"
+                startHeartbeatLoop(id)
+                if (http == null) sendInitialHandshake()
+            }
+            val reader = stream.bufferedReader()
+            var received = false
+            while (id == attempt && kotlinx.coroutines.currentCoroutineContext().isActive) {
+                val line = reader.readLine() ?: break
+                if (http != null && !line.startsWith("data:")) continue
+                val raw = if (http == null) line else line.substring(5).trim()
+                val packet = TelemetryParser.parseLine(raw) ?: continue
+                synchronized(this) {
+                    if (id != attempt) return false
+                    received = true
+                    if (packet.rt != null || packet.hz1 != null) {
+                        lastPacketReceivedTimestampMs = System.currentTimeMillis()
+                        _isAmpAlive.value = true
+                    }
+                    repository?.processPacket(packet)
+                    _telemetryFlow.tryEmit(packet)
+                }
+            }
+            received
         } catch (e: Exception) {
-            Log.w(TAG, "Jacktor API stream error: ${e.message}")
-            _isConnected.value = false
-            _statusMessage.value = "Jacktor API offline — reconnecting..."
+            if (id == attempt) Log.w(TAG, "Transport failed: "+e.message)
             false
         } finally {
-            heartbeatJob?.cancel()
-            closeSocketsOnly()
-            _isConnected.value = false
-        }
-    }
-
-    private suspend fun connectAndReadTcp(): Boolean {
-        val host = tcpHost
-        val port = tcpPort
-        return try {
-            _statusMessage.value = "Connecting to serial-bridge ($host:$port)..."
-            val socket = Socket()
-            socket.connect(InetSocketAddress(host, port), 2500)
-            socket.soTimeout = 8000
-            socket.tcpNoDelay = true
-            socket.keepAlive = true
-
-            tcpSocket = socket
-            activeInputStream = socket.getInputStream()
-            activeOutputStream = socket.getOutputStream()
-
-            _isConnected.value = true
-            _statusMessage.value = "ONLINE via serial-bridge TCP ($host:$port)"
-
-            startHeartbeatLoop()
-            sendInitialHandshake()
-
-            readStreamLoop(activeInputStream!!)
-            true
-        } catch (e: Exception) {
-            Log.w(TAG, "TCP serial-bridge error: ${e.message}")
-            _isConnected.value = false
-            _statusMessage.value = "serial-bridge ($host:$port) offline — reconnecting..."
-            false
-        } finally {
-            heartbeatJob?.cancel()
-            closeSocketsOnly()
-            _isConnected.value = false
-        }
-    }
-
-    private suspend fun connectAndReadUnix(): Boolean {
-        val path = unixSocketPath
-        return try {
-            _statusMessage.value = "Connecting to serial-bridge Unix ($path)..."
-            val socket = LocalSocket()
-            socket.connect(LocalSocketAddress(path, LocalSocketAddress.Namespace.FILESYSTEM))
-            socket.soTimeout = 8000
-
-            unixSocket = socket
-            activeInputStream = socket.inputStream
-            activeOutputStream = socket.outputStream
-
-            _isConnected.value = true
-            _statusMessage.value = "ONLINE via serial-bridge UNIX ($path)"
-
-            startHeartbeatLoop()
-            sendInitialHandshake()
-
-            readStreamLoop(activeInputStream!!)
-            true
-        } catch (e: Exception) {
-            Log.w(TAG, "Unix serial-bridge error: ${e.message}")
-            _isConnected.value = false
-            _statusMessage.value = "serial-bridge Unix offline — reconnecting..."
-            false
-        } finally {
-            heartbeatJob?.cancel()
-            closeSocketsOnly()
-            _isConnected.value = false
+            synchronized(this) {
+                if (id == attempt) {
+                    ++attempt
+                    heartbeatJob?.cancel()
+                    closeSocketsOnly()
+                    _statusMessage.value = "Offline — reconnecting"
+                }
+            }
+            runCatching { tcp?.close() }
+            runCatching { unix?.close() }
+            http?.disconnect()
         }
     }
 
@@ -337,7 +276,11 @@ class TelemetryConnectionManager(
             return
         }
 
-        val transport = if (_connectionMode.value == ConnectionMode.SERIAL_BRIDGE_UNIX) "UNIX" else "TCP"
+        val transport = when (_connectionMode.value) {
+            ConnectionMode.JACKTOR_API -> "SSE"
+            ConnectionMode.SERIAL_BRIDGE_UNIX -> "UNIX"
+            else -> "TCP"
+        }
         _statusMessage.value = when {
             usbPresent && ampAlive -> "ONLINE — Bridge: $transport | USB: OK | Amp: Active"
             usbPresent && !ampAlive -> "WARN — Bridge: $transport | USB: OK | Amp: No Ping / Off"
@@ -346,89 +289,37 @@ class TelemetryConnectionManager(
         }
     }
 
-    private fun startHeartbeatLoop() {
+    private fun startHeartbeatLoop(id: Long) {
         heartbeatJob?.cancel()
         heartbeatJob = scope.launch {
-            while (isActive && _isConnected.value) {
+            while (isActive && id == attempt && _isConnected.value) {
                 val now = System.currentTimeMillis()
                 val usbPresent = SerialBridgeShell.checkUsbHardwarePresent()
-                _isUsbPresent.value = usbPresent
+                synchronized(this@TelemetryConnectionManager) {
+                    if (id != attempt) return@launch
+                    _isUsbPresent.value = usbPresent
 
-                // Heartbeat ping to MCU
-                writeRawLine("{\"type\":\"ping\"}")
 
-                // Evaluate whether the MCU has responded within timeout window
-                val timeSinceLast = if (lastPacketReceivedTimestampMs > 0L) now - lastPacketReceivedTimestampMs else Long.MAX_VALUE
-                val ampAlive = usbPresent && (timeSinceLast <= 3500L)
-                val prevAlive = _isAmpAlive.value
-                _isAmpAlive.value = ampAlive
 
-                if (prevAlive && !ampAlive) {
-                    // ESP32 turned off, disconnected, or reset button pressed
-                    repository?.clearAlertsAndErrors()
-                } else if (!prevAlive && ampAlive) {
-                    // ESP32 rebooted or reconnected
-                    repository?.resetMcuSession()
+                    // Evaluate whether the MCU has responded within timeout window
+                    val timeSinceLast = if (lastPacketReceivedTimestampMs > 0L) now - lastPacketReceivedTimestampMs else Long.MAX_VALUE
+                    val ampAlive = usbPresent && (timeSinceLast <= 3500L)
+                    val prevAlive = _isAmpAlive.value
+                    _isAmpAlive.value = ampAlive
+
+                    if (prevAlive && !ampAlive) {
+                        // ESP32 turned off, disconnected, or reset button pressed
+                        repository?.markStale()
+                    } else if (!prevAlive && ampAlive) {
+                        // ESP32 rebooted or reconnected
+                        repository?.resetMcuSession()
+                    }
+
+                    updateDetailedStatusMessage(usbPresent, ampAlive)
                 }
-
-                updateDetailedStatusMessage(usbPresent, ampAlive)
+                if (id == attempt && activeOutputStream != null) writeRawLine("{\"type\":\"ping\"}")
 
                 delay(1500)
-            }
-        }
-    }
-
-    private fun readStreamLoop(input: InputStream) {
-        val buffer = ByteArray(4096)
-        synchronized(rxBuffer) { rxBuffer.setLength(0) }
-
-        while (_isConnected.value) {
-            val bytesRead = input.read(buffer)
-            if (bytesRead > 0) {
-                processIncomingBytes(buffer, bytesRead)
-            } else if (bytesRead < 0) {
-                break
-            }
-        }
-    }
-
-    private fun processIncomingBytes(buffer: ByteArray, bytesRead: Int) {
-        val now = System.currentTimeMillis()
-        val chunk = String(buffer, 0, bytesRead, Charsets.UTF_8)
-        var latestRtLine: String? = null
-        synchronized(rxBuffer) {
-            rxBuffer.append(chunk)
-            var nlIdx: Int
-            while (rxBuffer.indexOf("\n").also { nlIdx = it } >= 0) {
-                val rawLine = rxBuffer.substring(0, nlIdx).trim()
-                rxBuffer.delete(0, nlIdx + 1)
-                if (rawLine.isNotEmpty() && rawLine.contains('{')) {
-                    lastPacketReceivedTimestampMs = now
-                    _isAmpAlive.value = true
-                    _isUsbPresent.value = true
-
-                    if (rawLine.contains("\"rt\":")) {
-                        // Coalesce burst of 30Hz rt packets within the same TCP read chunk to eliminate backlog
-                        latestRtLine = rawLine
-                    } else {
-                        // Priority fast-path for setup_progress, setup_report, hz1, log, analyzer, ack
-                        val packet = TelemetryParser.parseLine(rawLine)
-                        if (packet != null) {
-                            repository?.processPacket(packet)
-                            _telemetryFlow.tryEmit(packet)
-                        }
-                    }
-                }
-            }
-            if (rxBuffer.length > 16384) {
-                rxBuffer.setLength(0)
-            }
-        }
-        latestRtLine?.let { rtLine ->
-            val packet = TelemetryParser.parseLine(rtLine)
-            if (packet != null) {
-                repository?.processPacket(packet)
-                _telemetryFlow.tryEmit(packet)
             }
         }
     }
@@ -451,50 +342,31 @@ class TelemetryConnectionManager(
             true
         } catch (e: Exception) {
             Log.w(TAG, "TX failed: ${e.message}")
-            _isConnected.value = false
             false
         }
     }
 
-    fun sendCommand(jsonCommand: String) {
-        scope.launch {
+    fun sendCommand(jsonCommand: String): kotlinx.coroutines.Deferred<Boolean> {
+        val id = attempt
+        return scope.async {
             val clean = jsonCommand.trim()
-            if (clean.isEmpty()) return@launch
-
-            // 1. Direct Socket Output Stream (Sub-millisecond latency & zero process fork!)
-            if (_isConnected.value && writeRawLine(clean)) {
-                return@launch
+            if (clean.isEmpty() || id != attempt || !_isConnected.value) return@async false
+            val sent = if (activeOutputStream != null) writeRawLine(clean) else {
+                val result = com.jacktor.audiopanel.JacktorApiBridge.execute("amp_cmd", mapOf("cmd" to clean))
+                if (result?.optBoolean("authenticated", true) == false) PanelSession.invalidate()
+                result?.optBoolean("success", false) == true
             }
-
-            // 2. Direct High-Speed HTTP to jacktor-api (Port 80)
-            try {
-                val encoded = java.net.URLEncoder.encode(clean, "UTF-8")
-                val url = java.net.URL("http://127.0.0.1/cgi-bin/jacktor-api?action=amp_cmd&cmd=$encoded")
-                val conn = (url.openConnection() as java.net.HttpURLConnection).apply {
-                    connectTimeout = 800
-                    readTimeout = 800
-                    requestMethod = "GET"
-                    useCaches = false
-                }
-                val code = conn.responseCode
-                conn.disconnect()
-                if (code == 200) return@launch
-            } catch (_: Exception) {
-            }
-
-            // 3. Fallback to native jacktor-api CLI
-            try {
-                val safeCmd = clean.replace("'", "")
-                Runtime.getRuntime().exec(
-                    arrayOf("su", "-c", "/data/adb/modules/jacktor-audio-framework/system/bin/jacktor-api amp_cmd '$safeCmd' >/dev/null 2>&1")
-                )
-            } catch (_: Exception) {
-            }
+            if (!sent && id == attempt) _statusMessage.value = "Command delivery failed"
+            sent
         }
     }
 
     private fun closeSocketsOnly() {
+        _isConnected.value = false
         _isAmpAlive.value = false
+        repository?.markStale()
+        activeHttp?.disconnect()
+        activeHttp = null
         activeInputStream = null
         activeOutputStream = null
         try {
@@ -510,7 +382,10 @@ class TelemetryConnectionManager(
         unixSocket = null
     }
 
+    @Synchronized
     fun disconnect() {
+        ++generation
+        ++attempt
         connectionJob?.cancel()
         heartbeatJob?.cancel()
         closeSocketsOnly()

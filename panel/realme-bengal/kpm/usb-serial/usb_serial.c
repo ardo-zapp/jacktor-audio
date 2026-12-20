@@ -178,6 +178,8 @@ static void (*fn_kfree)(const void *ptr);
 static unsigned long (*fn_copy_from_user)(void *to, const void *from, unsigned long n);
 static unsigned long (*fn_copy_to_user)(void *to, const void *from, unsigned long n);
 
+static int (*fn_kthread_stop)(void *);
+static int (*fn_kthread_should_stop)(void);
 static void *(*fn_kthread_create_on_node)(int (*threadfn)(void *data), void *data, int node, const char namefmt[], ...);
 static int (*fn_wake_up_process)(void *tsk);
 static void (*fn_msleep)(unsigned int msecs);
@@ -191,6 +193,7 @@ struct usb_serial_port_slot {
     volatile int dev_registered;
     volatile int connected;
     volatile int port_active;
+    void *rx_task, *tx_task;
     volatile int rx_running;
     volatile int tx_running;
     volatile int io_in_flight;
@@ -379,13 +382,15 @@ static int cp210x_set_baudrate(struct usb_serial_port_slot *slot, u32 cp210x_bau
         return -19;
     if (cp210x_baud == 0)
         cp210x_baud = CP210X_FALLBACK_BAUD;
-    slot->cp210x_baud = cp210x_baud;
+
     /* Gunakan buffer DMA cp210x_ctrl_buf yang dialokasikan dengan GFP_KERNEL pada slot */
     *(u32 *)slot->cp210x_ctrl_buf = cp210x_baud;
     udev = slot->udev;
     ret = fn_usb_control_msg(udev, mk_sndctrlpipe(udev, 0),
                              CP210X_SET_BAUDRATE, CP210X_REQTYPE_HOST_TO_INTERFACE,
                              0, slot->ifnum, slot->cp210x_ctrl_buf, 4, CP210X_CTRL_TIMEOUT_MS);
+    if (ret == 4) slot->cp210x_baud = cp210x_baud;
+    else if (ret >= 0) ret = -5;
     slot_io_exit(slot);
     return ret;
 }
@@ -593,38 +598,35 @@ static u32 decode_baud(struct ktermios *kterm, u32 fallback)
  * Baud rate, Data bits (5/6/7/8), Parity (None/Odd/Even/Mark/Space), Stop bits (1/1.5/2),
  * serta Hardware Flow Control (RTS/CTS).
  */
-static void cp210x_apply_termios(struct usb_serial_port_slot *slot, void *tty)
+static int cp210x_apply_termios(struct usb_serial_port_slot *slot, void *tty)
 {
     struct ktermios *kterm;
     u32 baud;
     u16 line_ctl;
     int crtscts;
 
-    if (!slot || !slot->connected || !tty)
-        return;
-
+    if (!slot || !slot->connected || !tty) return -19;
     kterm = find_tty_termios(tty);
     if (!kterm) {
         baud = slot->cp210x_baud ? slot->cp210x_baud : CP210X_DEFAULT_BAUD;
-        cp210x_set_baudrate(slot, baud);
-        cp210x_set_line_ctl(slot, CP210X_LINE_CTL_8N1);
-        return;
+        if (cp210x_set_baudrate(slot, baud) < 0) return -5;
+        return cp210x_set_line_ctl(slot, CP210X_LINE_CTL_8N1);
     }
 
     /* 1. Atur Baud Rate secara dinamis */
     baud = decode_baud(kterm, slot->cp210x_baud);
     if (baud != slot->cp210x_baud || slot->cp210x_baud == 0) {
-        cp210x_set_baudrate(slot, baud);
+        if (cp210x_set_baudrate(slot, baud) < 0) return -5;
         pr_info("usb-serial: ttyUSB%d baudrate set to %u bps\n", slot->index, baud);
     }
 
     /* 2. Atur Line Control (Data Bits, Parity, Stop Bits) */
     line_ctl = cp210x_calc_line_ctl(kterm->c_cflag);
-    cp210x_set_line_ctl(slot, line_ctl);
+    if (cp210x_set_line_ctl(slot, line_ctl) < 0) return -5;
 
     /* 3. Atur Hardware Flow Control (CRTSCTS) */
     crtscts = (kterm->c_cflag & 0x80000000U) ? 1 : 0;
-    cp210x_set_flow_control(slot, crtscts);
+    return cp210x_set_flow_control(slot, crtscts);
 }
 
 /*
@@ -663,14 +665,13 @@ static int usb_serial_tx_thread(void *data)
                 slot->tx_buf[i] = slot->tx_ring[(tail + i) & TX_RING_MASK];
             }
             __sync_synchronize();
-            slot->tx_tail = tail + chunk;
-
-            tty_ptr = *(void **)((char *)slot->tty_port + 168);
-            if (fn_tty_wakeup && tty_ptr)
-                fn_tty_wakeup(tty_ptr);
-
-            fn_usb_bulk_msg(slot->udev, mk_sndbulkpipe(slot->udev, slot->ep_out),
-                            slot->tx_buf, (int)chunk, &actual_len, 200);
+            int result = fn_usb_bulk_msg(slot->udev, mk_sndbulkpipe(slot->udev, slot->ep_out),
+                                         slot->tx_buf, (int)chunk, &actual_len, 200);
+            if (!result && actual_len > 0 && (u32)actual_len <= chunk &&
+                __sync_bool_compare_and_swap(&slot->tx_tail, tail, tail + (u32)actual_len)) {
+                tty_ptr = *(void **)((char *)slot->tty_port + 168);
+                if (fn_tty_wakeup && tty_ptr) fn_tty_wakeup(tty_ptr);
+            } else fn_msleep(5);
             slot_io_exit(slot);
         } else {
             if (fn_usleep_range)
@@ -680,6 +681,7 @@ static int usb_serial_tx_thread(void *data)
         }
     }
 
+    while (!fn_kthread_should_stop()) fn_msleep(1);
     slot->tx_running = 0;
     __sync_synchronize();
     return 0;
@@ -722,6 +724,7 @@ static int usb_serial_rx_thread(void *data)
         }
     }
 
+    while (!fn_kthread_should_stop()) fn_msleep(1);
     slot->rx_running = 0;
     __sync_synchronize();
     return 0;
@@ -743,6 +746,16 @@ static void usb_serial_port_dtr_rts(void *port, int on)
     cp210x_set_mhs(slot, 0, 0);
 }
 
+static void stop_workers(struct usb_serial_port_slot *slot)
+{
+    slot->port_active = 0;
+    void *rx = __atomic_exchange_n(&slot->rx_task, 0, __ATOMIC_ACQ_REL);
+    void *tx = __atomic_exchange_n(&slot->tx_task, 0, __ATOMIC_ACQ_REL);
+    if (rx) fn_kthread_stop(rx);
+    if (tx) fn_kthread_stop(tx);
+    while (slot->rx_running || slot->tx_running) fn_msleep(1);
+}
+
 static int usb_serial_port_activate(void *port, void *tty)
 {
     struct usb_serial_port_slot *slot = get_slot_from_port(port);
@@ -755,9 +768,9 @@ static int usb_serial_port_activate(void *port, void *tty)
     __sync_synchronize();
 
     /* Inisialisasi hardware chip CP210x (Enable UART, konfig termios dinamis, DTR/RTS=0) */
-    cp210x_uart_enable(slot);
-    cp210x_apply_termios(slot, tty);
-    cp210x_set_mhs(slot, 0, 0); /* CP210x DTR=0, RTS=0 -> ESP32 EN=HIGH (normal run state) */
+    if (!slot_io_enter(slot)) return -19;
+    if (cp210x_uart_enable(slot) < 0 || cp210x_apply_termios(slot, tty) < 0 ||
+        cp210x_set_mhs(slot, 0, 0) < 0) goto failed;
 
     if (tty && !*(void **)((char *)slot->tty_port + 176))
         *(void **)((char *)slot->tty_port + 176) = tty;
@@ -765,20 +778,20 @@ static int usb_serial_port_activate(void *port, void *tty)
     slot->port_active = 1;
     __sync_synchronize();
 
-    if (!slot->rx_running && fn_kthread_create_on_node && fn_wake_up_process) {
-        void *tsk = fn_kthread_create_on_node(usb_serial_rx_thread, slot, -1,
-                                              "usb_serial_rx%d", slot->index);
-        if ((unsigned long)tsk < (unsigned long)-4095UL)
-            fn_wake_up_process(tsk);
-    }
-    if (!slot->tx_running && fn_kthread_create_on_node && fn_wake_up_process) {
-        void *tsk = fn_kthread_create_on_node(usb_serial_tx_thread, slot, -1,
-                                              "usb_serial_tx%d", slot->index);
-        if ((unsigned long)tsk < (unsigned long)-4095UL)
-            fn_wake_up_process(tsk);
-    }
-
+    void *rx = fn_kthread_create_on_node(usb_serial_rx_thread, slot, -1, "usb_serial_rx%d", slot->index);
+    if (!rx || (unsigned long)rx >= (unsigned long)-4095UL) goto failed;
+    slot->rx_task = rx;
+    void *tx = fn_kthread_create_on_node(usb_serial_tx_thread, slot, -1, "usb_serial_tx%d", slot->index);
+    if (!tx || (unsigned long)tx >= (unsigned long)-4095UL) goto failed;
+    slot->tx_task = tx;
+    if (!slot->connected || fn_wake_up_process(rx) <= 0 || fn_wake_up_process(tx) <= 0) goto failed;
+    slot_io_exit(slot);
     return 0;
+failed:
+    stop_workers(slot);
+    cp210x_uart_disable(slot);
+    slot_io_exit(slot);
+    return -5;
 }
 
 static void usb_serial_port_shutdown(void *port)
@@ -804,10 +817,7 @@ static void usb_serial_port_shutdown(void *port)
             fn_usb_kill_urb(slot->tx_urb);
     }
 
-    for (i = 0; i < 40 && (slot->rx_running || slot->tx_running); i++) {
-        if (fn_msleep)
-            fn_msleep(10);
-    }
+    stop_workers(slot);
 
     /* Nonaktifkan antarmuka UART pada chip CP210x jika perangkat masih terhubung */
     if (slot->connected && slot->udev)
@@ -1129,7 +1139,6 @@ static int usb_serial_usb_probe(void *intf, const void *id)
 
 static void usb_serial_usb_disconnect(void *intf)
 {
-    int i;
     struct usb_serial_port_slot *slot = get_slot_from_intf(intf);
     if (!slot)
         return;
@@ -1148,10 +1157,8 @@ static void usb_serial_usb_disconnect(void *intf)
     }
 
     /* 3. Wait for RX/TX kthreads and all in-flight IO references to finish */
-    for (i = 0; i < 100 && (slot->rx_running || slot->tx_running || slot->io_in_flight > 0); i++) {
-        if (fn_msleep)
-            fn_msleep(10);
-    }
+    while (slot->io_in_flight > 0) fn_msleep(1);
+    stop_workers(slot);
 
     /* 4. Hang up active TTY session safely via tty_port_hangup */
     fn_tty_port_hangup(slot->tty_port);
@@ -1225,6 +1232,10 @@ static long usb_serial_init(const char *args, const char *event, void *__reserve
     fn_wake_up_process = (typeof(fn_wake_up_process))kallsyms_lookup_name("wake_up_process");
     fn_msleep = (typeof(fn_msleep))kallsyms_lookup_name("msleep");
     fn_usleep_range = (typeof(fn_usleep_range))kallsyms_lookup_name("usleep_range");
+
+    RESOLVE_SYM(fn_kthread_stop, "kthread_stop");
+    RESOLVE_SYM(fn_kthread_should_stop, "kthread_should_stop");
+    if (!fn_msleep || !fn_kthread_create_on_node || !fn_wake_up_process) return -19;
 
     /* 1. Initialize tty_port_operations table */
     memset(g_port_ops, 0, sizeof(g_port_ops));
@@ -1329,6 +1340,10 @@ static long usb_serial_exit(void *__reserved)
     }
     __sync_synchronize();
     fn_usb_deregister(g_usb_drv);
+    for (i = 0; i < MAX_USB_SERIAL_PORTS; i++) {
+        while (g_ports[i].io_in_flight) fn_msleep(1);
+        stop_workers(&g_ports[i]);
+    }
     if (g_tty_drv) {
         fn_tty_unregister_driver(g_tty_drv);
         fn_put_tty_driver(g_tty_drv);

@@ -68,6 +68,8 @@
 
 #define SMPS_CUT_V                   50.0f
 #define SMPS_REC_V                   52.0f
+#define SMPS_OV_V                    80.0f
+#define SMPS_HARD_OV_V               85.0f
 
 #define SAFE_MODE_SOFT               0
 
@@ -138,6 +140,7 @@
 #define ADS_CHANNEL_SMPS         0
 #define R1_OHMS                  201200.0f  // 201.2 kΩ
 #define R2_OHMS                  10030.0f   // 10.03 kΩ
+#define SMPS_VOLT_CAL_SCALE      1.0f       // Nominal R1/R2 divider ratio (21.06x) matches 61-65V SMPS rail
 
 // Standby Power Rail (Channel 1)
 #define ADS_CHANNEL_STBY         1
@@ -168,6 +171,9 @@
 #define SMPS_CUTOFF_V            SMPS_CUT_V
 #define SMPS_RECOVERY_V          SMPS_REC_V
 #define SMPS_SOFTSTART_MS        3000
+#define SMPS_START_FAULT_DEBOUNCE_MS 100
+#define SMPS_RUNTIME_UV_MS       1000
+#define SMPS_VALID_DELAY_MS      3000
 #define SMPS_PROTECT_BYPASS      (!FEAT_SMPS_PROTECT_ENABLE)
 
 

@@ -13,10 +13,12 @@ void powerHwSetSpeakerPins(bool powerOn);
 void powerHwSetBtPins(bool enable);
 bool powerHwReadBtStatus();
 bool powerHwReadBtReady();
-uint32_t powerHwGetBtLastLowMs();
-void powerHwResetBtLastLowMs();
+struct BtEdge { uint32_t ms; bool on; };
+bool powerHwPopEdge(BtEdge& edge);
+void powerHwResetEdges();
 void powerHwSetFanDuty(uint16_t duty);
 uint16_t powerHwGetFanDuty();
 
 bool powerHwReadSmpsFault();
+int powerHwReadSmpsFaultRaw();
 bool powerHwReadSpkProtect();

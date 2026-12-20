@@ -39,7 +39,7 @@ class StatusFetcher(private val context: Context) {
         fetchJob = scope.launch {
             fetchStatus()
             while (isActive) {
-                delay(3000) // Poll every 3 seconds
+                delay(3500)
                 if (isActive) fetchStatus()
             }
         }
@@ -61,6 +61,7 @@ class StatusFetcher(private val context: Context) {
                     readTimeout = 1500
                     requestMethod = "GET"
                 }
+                PanelSession.authorize(conn)
                 if (conn.responseCode == 200) {
                     val body = conn.inputStream.bufferedReader().use { it.readText() }
                     conn.disconnect()

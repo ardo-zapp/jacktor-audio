@@ -252,21 +252,12 @@ apply_audio_resampler_and_jitter() {
     dumpsys deviceidle whitelist +com.jacktor.audiopanel 2>/dev/null
     dumpsys deviceidle whitelist +com.android.shell 2>/dev/null
 
-    if [ -f "$CONF_DIR/audio-deviceidle.xml" ] && [ ! -f "$CONF_DIR/run_once_doze" ]; then
-        target_wl="/data/system/deviceidle.xml"
-        if [ -f "$target_wl" ]; then
-            cp -f "$target_wl" "${target_wl}.bak_jacktor"
-            { grep '<wl' "$target_wl"; grep '<wl' "$CONF_DIR/audio-deviceidle.xml"; } | sort | uniq > /data/local/tmp/merged_idle.xml
-            echo "<?xml version='1.0' encoding='utf-8' standalone='yes' ?>" > "$target_wl"
-            echo "<config>" >> "$target_wl"
-            cat /data/local/tmp/merged_idle.xml >> "$target_wl"
-            echo "</config>" >> "$target_wl"
-            rm -f /data/local/tmp/merged_idle.xml
-            chmod 600 "$target_wl"
-            chown system:system "$target_wl"
-            touch "$CONF_DIR/run_once_doze"
-            log "Doze whitelist merged."
-        fi
+    # Preserve unrelated deviceidle rules by registering through the running service.
+    if [ -r "$CONF_DIR/audio-deviceidle.xml" ]; then
+        sed -n 's/.*<wl n="\([a-zA-Z0-9._]*\)".*/\1/p' "$CONF_DIR/audio-deviceidle.xml" |
+        while IFS= read -r package; do
+            [ -n "$package" ] && dumpsys deviceidle whitelist "+$package" >/dev/null 2>&1
+        done &
     fi
 }
 apply_audio_resampler_and_jitter
@@ -274,11 +265,22 @@ apply_audio_resampler_and_jitter
 # ------------------------------------------------------------------------------
 # 4b. 24/7 Anti-Sleep Network & Kernel Wakelock Engine
 # ------------------------------------------------------------------------------
+keep_wifi_awake() {
+    settings put global wifi_sleep_policy 2 2>/dev/null
+    [ -d /sys/class/net/wlan0 ] || return
+    iw dev wlan0 set power_save off >/dev/null 2>&1 && return
+    wpa_cli -i wlan0 driver "POWERMODE 1" 2>/dev/null | grep -q '^OK' && return
+    for node in /sys/class/net/wlan0/power_save /sys/module/wlan/parameters/power_save; do
+        [ -w "$node" ] && echo 0 > "$node" && return
+    done
+    [ -w /sys/class/net/wlan0/device/power/control ] && echo on > /sys/class/net/wlan0/device/power/control
+}
+
 apply_anti_sleep_and_wakelock() {
     log "Enforcing 24/7 Anti-Sleep Engine & Kernel Wakelock for WebUI/API Services..."
 
     # 1. Assert Kernel WakeLock (Prevents CPU from entering suspend when screen is off)
-    echo "jacktor_services" > /sys/power/wake_lock 2>/dev/null
+    echo "jacktor_net_keepalive" > /sys/power/wake_lock 2>/dev/null
 
     # 2. Disable Android Doze & Device Idle (Network stack stays 100% active)
     cmd deviceidle disable 2>/dev/null
@@ -301,7 +303,7 @@ apply_anti_sleep_and_wakelock() {
     settings put global wifi_stay_awake 2 2>/dev/null
     settings put global wifi_wakeup_enabled 1 2>/dev/null
     settings put global wifi_scan_always_enabled 1 2>/dev/null
-    iw dev wlan0 set power_save off 2>/dev/null
+    keep_wifi_awake
 
     # 4b. Network Policy Manager - Whitelist background network usage
     cmd netpolicy set restrict-background false 2>/dev/null
@@ -712,13 +714,13 @@ apply_saved_usb_mode
         done
 
         # Maintain Anti-Sleep Kernel Wakelock & Network Availability
-        if ! grep -q "jacktor_services" /sys/power/wake_lock 2>/dev/null; then
-            echo "jacktor_services" > /sys/power/wake_lock 2>/dev/null
+        if ! grep -q "jacktor_net_keepalive" /sys/power/wake_lock 2>/dev/null; then
+            echo "jacktor_net_keepalive" > /sys/power/wake_lock 2>/dev/null
         fi
         if [ "$(dumpsys deviceidle enabled 2>/dev/null)" = "1" ]; then
             cmd deviceidle disable >/dev/null 2>&1
         fi
-        iw dev wlan0 set power_save off 2>/dev/null
+        keep_wifi_awake
 
         # Wi-Fi Link Integrity, Auto-Reconnect & Router ARP Keepalive (24/7 Standby Access)
         OPER_WLAN="$(cat /sys/class/net/wlan0/operstate 2>/dev/null)"

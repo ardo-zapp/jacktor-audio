@@ -70,11 +70,11 @@ fun TelemetryGaugeView(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            val smpsV = slowData.smps?.v ?: 0f
+            val smpsV = slowData.smps?.v ?: Float.NaN
             GaugeCard(
                 label = "SMPS 65V (CH0)",
-                value = String.format("%.1f V", smpsV),
-                status = slowData.smps?.stage?.uppercase() ?: "STBY",
+                value = if (smpsV.isFinite()) String.format("%.1f V", smpsV) else "-- V",
+                status = if (smpsV.isFinite()) slowData.smps?.stage?.uppercase() ?: "STBY" else "UNKNOWN",
                 color = if (smpsV >= 20f) IndustrialTertiary else IndustrialSecondary,
                 modifier = Modifier.weight(1f)
             )
@@ -82,8 +82,8 @@ fun TelemetryGaugeView(
             val stbyV = slowData.vStby
             GaugeCard(
                 label = "STBY 12V (CH1)",
-                value = String.format("%.1f V", stbyV),
-                status = if (stbyV >= 10f) "HEALTHY" else "LOW",
+                value = if (stbyV.isFinite()) String.format("%.1f V", stbyV) else "-- V",
+                status = if (stbyV.isFinite()) "STANDBY" else "UNKNOWN",
                 color = if (stbyV >= 10f) IndustrialTertiary else IndustrialSecondary,
                 modifier = Modifier.weight(1f)
             )
@@ -91,7 +91,7 @@ fun TelemetryGaugeView(
             val vddV = slowData.vVdd
             GaugeCard(
                 label = "3.3V (CH2)",
-                value = String.format("%.2f V", vddV),
+                value = if (vddV.isFinite()) String.format("%.2f V", vddV) else "-- V",
                 status = "LOGIC",
                 color = IndustrialPrimary,
                 modifier = Modifier.weight(1f)
@@ -100,7 +100,7 @@ fun TelemetryGaugeView(
             val espV = slowData.vEsp
             GaugeCard(
                 label = "5.0V (CH3)",
-                value = String.format("%.2f V", espV),
+                value = if (espV.isFinite()) String.format("%.2f V", espV) else "-- V",
                 status = "SYSTEM",
                 color = IndustrialPrimary,
                 modifier = Modifier.weight(1f)
@@ -112,29 +112,29 @@ fun TelemetryGaugeView(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            val stereoTemp = slowData.heatAb ?: slowData.heatC ?: 0f
+            val stereoTemp = slowData.heatAb ?: slowData.thermal?.classAb?.temp ?: realtimeData?.heatAb ?: Float.NaN
             GaugeCard(
                 label = "STEREO TEMP",
-                value = if (stereoTemp > 0f) String.format("%.1f °C", stereoTemp) else "-- °C",
-                status = if (stereoTemp > 70f) "HOT" else "NORMAL",
+                value = if (stereoTemp.isFinite()) String.format("%.1f °C", stereoTemp) else "-- °C",
+                status = if (!stereoTemp.isFinite()) "UNKNOWN" else if (stereoTemp > 70f) "HOT" else "NORMAL",
                 color = if (stereoTemp > 70f) IndustrialError else IndustrialPrimary,
                 modifier = Modifier.weight(1f)
             )
 
-            val subTemp = slowData.heatD ?: 0f
+            val subTemp = slowData.heatD ?: slowData.thermal?.classD?.temp ?: realtimeData?.heatD ?: Float.NaN
             GaugeCard(
                 label = "SUBWOOFER",
-                value = if (subTemp > 0f) String.format("%.1f °C", subTemp) else "-- °C",
-                status = if (subTemp > 70f) "HOT" else "NORMAL",
+                value = if (subTemp.isFinite()) String.format("%.1f °C", subTemp) else "-- °C",
+                status = if (!subTemp.isFinite()) "UNKNOWN" else if (subTemp > 70f) "HOT" else "NORMAL",
                 color = if (subTemp > 70f) IndustrialError else IndustrialPrimary,
                 modifier = Modifier.weight(1f)
             )
 
-            val smpsTemp = slowData.heatSmps ?: 0f
+            val smpsTemp = slowData.heatSmps ?: slowData.thermal?.smps?.temp ?: realtimeData?.heatSmps ?: Float.NaN
             GaugeCard(
                 label = "SMPS TEMP",
-                value = if (smpsTemp > 0f) String.format("%.1f °C", smpsTemp) else "-- °C",
-                status = if (smpsTemp > 70f) "HOT" else "NORMAL",
+                value = if (smpsTemp.isFinite()) String.format("%.1f °C", smpsTemp) else "-- °C",
+                status = if (!smpsTemp.isFinite()) "UNKNOWN" else if (smpsTemp > 70f) "HOT" else "NORMAL",
                 color = if (smpsTemp > 70f) IndustrialError else IndustrialPrimary,
                 modifier = Modifier.weight(1f)
             )
@@ -228,7 +228,8 @@ private fun GaugeCard(
             fontSize = 10.5.sp,
             fontFamily = JetBrainsMono,
             fontWeight = FontWeight.Bold,
-            maxLines = 1
+            maxLines = 1,
+            softWrap = false
         )
         Spacer(modifier = Modifier.height(2.dp))
         Text(
@@ -238,7 +239,8 @@ private fun GaugeCard(
             fontWeight = FontWeight.Bold,
             fontFamily = JetBrainsMono,
             fontSize = 14.5.sp,
-            maxLines = 1
+            maxLines = 1,
+            softWrap = false
         )
         Spacer(modifier = Modifier.height(1.dp))
         Text(
@@ -247,7 +249,8 @@ private fun GaugeCard(
             color = color.copy(alpha = 0.85f),
             fontSize = 10.sp,
             fontFamily = JetBrainsMono,
-            maxLines = 1
+            maxLines = 1,
+            softWrap = false
         )
     }
 }

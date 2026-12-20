@@ -15,6 +15,21 @@
 EspIdfUart linkSerial(UART_NUM_2);   // UART2 (RX16/TX17) - Auxiliary Hardware Port
 EspIdfUart debugSerial(UART_NUM_0);  // USB CDC - Primary Android Panel Interface (921600 bps)
 
+uint32_t rxOverflows = 0;
+static QueueHandle_t debugEvents, linkEvents;
+static bool discardDebug, discardLink;
+
+static void checkRx(QueueHandle_t events, std::string& line, bool& discard) {
+  uart_event_t event;
+  while (events && xQueueReceive(events, &event, 0) == pdTRUE) {
+    if (event.type == UART_BUFFER_FULL || event.type == UART_FIFO_OVF ||
+        event.type == UART_FRAME_ERR || event.type == UART_PARITY_ERR) {
+      line.clear();
+      discard = true;
+      ++rxOverflows;
+    }
+  }
+}
 static std::string rxLineLink;
 static std::string rxLineDebug;
 static uint32_t lastRtMs = 0, lastHz1Ms = 0;
@@ -67,7 +82,7 @@ void commsInit() {
   uart_config2.source_clk = UART_SCLK_DEFAULT;
   uart_param_config(UART_NUM_2, &uart_config2);
   uart_set_pin(UART_NUM_2, UART2_TX_PIN, UART2_RX_PIN, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE);
-  uart_driver_install(UART_NUM_2, 2048, 2048, 0, NULL, 0);
+  uart_driver_install(UART_NUM_2, 2048, 2048, 24, &linkEvents, 0);
 
   uart_config_t uart_config0 = {};
   uart_config0.baud_rate = SERIAL_BAUD_USB; // 921600
@@ -76,8 +91,11 @@ void commsInit() {
   uart_config0.stop_bits = UART_STOP_BITS_1;
   uart_config0.flow_ctrl = UART_HW_FLOWCTRL_DISABLE;
   uart_config0.source_clk = UART_SCLK_DEFAULT;
-  uart_param_config(UART_NUM_0, &uart_config0);
-  uart_driver_install(UART_NUM_0, 2048, 4096, 0, NULL, 0);
+  // The ESP-IDF console is disabled. Route UART0 to the CP2102 explicitly.
+  ESP_ERROR_CHECK(uart_param_config(UART_NUM_0, &uart_config0));
+  ESP_ERROR_CHECK(uart_set_pin(UART_NUM_0, GPIO_NUM_1, GPIO_NUM_3,
+                               UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE));
+  ESP_ERROR_CHECK(uart_driver_install(UART_NUM_0, 2048, 8192, 24, &debugEvents, 0));
 
   rxLineLink.reserve(1024);
   rxLineDebug.reserve(1024);
@@ -94,6 +112,8 @@ void commsInit() {
 }
 
 void commsTick(uint32_t now, bool sqwTick) {
+  checkRx(debugEvents, rxLineDebug, discardDebug);
+  checkRx(linkEvents, rxLineLink, discardLink);
   ledActivityTick(now);
   commsHandlersTick();
 
@@ -102,6 +122,11 @@ void commsTick(uint32_t now, bool sqwTick) {
   while ((rx_len2 = uart_read_bytes(UART_NUM_2, rx_data2, sizeof(rx_data2), 0)) > 0) {
     for (int i = 0; i < rx_len2; i++) {
       char c = (char)rx_data2[i];
+      if (discardLink) {
+        if (c == '\n') discardLink = false;
+        continue;
+      }
+      if (c == '\r') continue;
 
       if (c == '\n' || c == '\r') {
         if (!rxLineLink.empty()) {
@@ -110,7 +135,7 @@ void commsTick(uint32_t now, bool sqwTick) {
         }
       } else {
         if (rxLineLink.length() < 16000) rxLineLink += c;
-        else rxLineLink.clear();
+        else { rxLineLink.clear(); discardLink = true; ++rxOverflows; }
       }
     }
   }
@@ -120,6 +145,11 @@ void commsTick(uint32_t now, bool sqwTick) {
   while ((rx_len0 = uart_read_bytes(UART_NUM_0, rx_data0, sizeof(rx_data0), 0)) > 0) {
     for (int i = 0; i < rx_len0; i++) {
       char c = (char)rx_data0[i];
+      if (discardDebug) {
+        if (c == '\n') discardDebug = false;
+        continue;
+      }
+      if (c == '\r') continue;
 
       if (c == '\n' || c == '\r') {
         if (!rxLineDebug.empty()) {
@@ -135,7 +165,7 @@ void commsTick(uint32_t now, bool sqwTick) {
         }
       } else {
         if (rxLineDebug.length() < 16000) rxLineDebug += c;
-        else rxLineDebug.clear();
+        else { rxLineDebug.clear(); discardDebug = true; ++rxOverflows; }
       }
     }
   }

@@ -184,8 +184,7 @@ def build_native_binaries(project_root: Path, build_dir: Path, clean: bool = Fal
     for bin_name, desc in targets:
         src_dir = bin_base_dir / bin_name
         if not src_dir.is_dir():
-            print(f"  {YELLOW}⚠ Source directory for {bin_name} not found, skipping.{RESET}")
-            continue
+            raise SystemExit(f"Missing native source directory: {src_dir}")
 
         print(f"  -> Compiling {BOLD}{bin_name:<16}{RESET} ({desc})...", end="", flush=True)
         t0 = time.time()

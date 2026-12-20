@@ -198,7 +198,8 @@ static int read_file_int(const char *path, long long *val) {
 
 static int write_file_str(const char *path, const char *str) {
     if (!path || !str) return -1;
-    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    int sensitive = !strcmp(path, TOKEN_FILE) || !strcmp(path, AUTH_CONF) || !strcmp(path, SSH_AUTH_CONF);
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, sensitive ? 0600 : 0644);
     if (fd < 0) return -1;
     size_t len = strlen(str);
     ssize_t w = write(fd, str, len);
@@ -284,7 +285,8 @@ static int send_amp_command(const char *cmd_str, char *resp_out, size_t max_resp
     if (!cmd_str || !cmd_str[0]) return -1;
     if (resp_out && max_resp > 0) resp_out[0] = '\0';
 
-    char send_buf[1024];
+    if (strpbrk(cmd_str, "\r\n") || strlen(cmd_str) > 16000) return -1;
+    char send_buf[16002];
     size_t slen = snprintf(send_buf, sizeof(send_buf), "%s\n", cmd_str);
 
     // 1. Try TCP localhost 7777 (native multiplexer socket)
@@ -306,8 +308,13 @@ static int send_amp_command(const char *cmd_str, char *resp_out, size_t max_resp
         setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 
         if (connect(sock, (struct sockaddr *)&serv_addr, sizeof(serv_addr)) == 0) {
-            ssize_t w = write(sock, send_buf, slen);
-            (void)w;
+            size_t sent = 0;
+            while (sent < slen) {
+                ssize_t w = send(sock, send_buf + sent, slen - sent, MSG_NOSIGNAL);
+                if (w < 0 && errno == EINTR) continue;
+                if (w <= 0) { close(sock); return -1; }
+                sent += (size_t)w;
+            }
             if (resp_out && max_resp > 0) {
                 struct pollfd pfd;
                 pfd.fd = sock;
@@ -338,8 +345,13 @@ static int send_amp_command(const char *cmd_str, char *resp_out, size_t max_resp
         setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 
         if (connect(sock, (struct sockaddr *)&un_addr, sizeof(un_addr)) == 0) {
-            ssize_t w = write(sock, send_buf, slen);
-            (void)w;
+            size_t sent = 0;
+            while (sent < slen) {
+                ssize_t w = send(sock, send_buf + sent, slen - sent, MSG_NOSIGNAL);
+                if (w < 0 && errno == EINTR) continue;
+                if (w <= 0) { close(sock); return -1; }
+                sent += (size_t)w;
+            }
             if (resp_out && max_resp > 0) {
                 struct pollfd pfd;
                 pfd.fd = sock;
@@ -353,19 +365,6 @@ static int send_amp_command(const char *cmd_str, char *resp_out, size_t max_resp
             return 0; // Success via Unix Domain Socket
         }
         close(sock);
-    }
-
-    // 3. Fallback: Direct PTY (/dev/ttyESP) or hardware port
-    const char *target_dev = "/dev/ttyESP";
-    if (access(target_dev, W_OK) != 0) {
-        target_dev = "/dev/ttyUSB0";
-    }
-    int fd = open(target_dev, O_WRONLY | O_NOCTTY | O_NONBLOCK);
-    if (fd >= 0) {
-        ssize_t w = write(fd, send_buf, slen);
-        (void)w;
-        close(fd);
-        return 0; // Success via direct character device
     }
 
     return -1;
@@ -406,12 +405,6 @@ static void get_system_credentials(char *user, size_t max_u, char *pass, size_t 
 }
 
 static int is_authenticated(const char *token) {
-    // Allow trusted local loopback access from panel apps and localhost
-    const char *remote_addr = getenv("REMOTE_ADDR");
-    if (!remote_addr || strstr(remote_addr, "127.0.0.1") || strstr(remote_addr, "::1")) {
-        return 1;
-    }
-
     if (!token || !token[0]) return 0;
 
     char saved_token[128];
@@ -419,14 +412,7 @@ static int is_authenticated(const char *token) {
         if (strcmp(token, saved_token) == 0) return 1;
     }
 
-    char sys_user[64], sys_pass[128];
-    get_system_credentials(sys_user, sizeof(sys_user), sys_pass, sizeof(sys_pass));
-
-    char salt_buf[256], expected_hash[65];
-    snprintf(salt_buf, sizeof(salt_buf), "%s:jacktor_secret_salt_2026", sys_pass);
-    calculate_sha256_hex(salt_buf, expected_hash);
-
-    return (strcmp(token, expected_hash) == 0) ? 1 : 0;
+    return 0;
 }
 
 static int base64_decode(const char *src, unsigned char *out, size_t max_out) {
@@ -1744,42 +1730,46 @@ static void handle_action_status(void) {
 /* -------------------------------------------------------------------------- */
 /* Realtime Flash & Upload & Telemetry Streaming Handlers                     */
 /* -------------------------------------------------------------------------- */
+static char transaction[64];
+static int staging_path(char *dir, size_t cap) {
+    if (strlen(transaction) != 32 || strspn(transaction,"0123456789abcdef") != 32) return 0;
+    snprintf(dir, cap, "/data/adb/jacktor-upload-%s", transaction);
+    return 1;
+}
+
+static int rejected(void) {
+    puts("{\"success\":false,\"error\":\"Unsupported action or argument\"}");
+    return 0;
+}
+
 static void handle_action_upload_file(const char *filename) {
     if (!filename || !filename[0]) {
         printf("{\"success\":false,\"error\":\"Missing filename parameter\"}\n");
         return;
     }
 
-    char safe_fn[128];
-    size_t sidx = 0;
-    for (const char *p = filename; *p && sidx < sizeof(safe_fn) - 1; p++) {
-        if (isalnum((unsigned char)*p) || *p == '.' || *p == '_' || *p == '-') {
-            safe_fn[sidx++] = *p;
-        }
-    }
-    safe_fn[sidx] = '\0';
-    if (!safe_fn[0]) {
-        printf("{\"success\":false,\"error\":\"Invalid filename\"}\n");
+    char dir[128];
+    if (!staging_path(dir, sizeof(dir)) ||
+        (strcmp(filename,"bootloader.bin") && strcmp(filename,"partitions.bin") && strcmp(filename,"amplifier.bin"))) {
+        rejected();
         return;
     }
-
+    const char *safe_fn = filename;
     const char *clen = getenv("CONTENT_LENGTH");
     long long total_len = clen ? atoll(clen) : 0;
-    if (total_len <= 0) {
+    if (total_len <= 0 || total_len > 4194304) {
         printf("{\"success\":false,\"error\":\"Zero or missing CONTENT_LENGTH\"}\n");
         return;
     }
 
-    mkdir("/data/local/tmp", 0777);
-    mkdir("/data/local/tmp/jacktor_upload", 0777);
-    char dest_path[256];
-    snprintf(dest_path, sizeof(dest_path), "/data/local/tmp/jacktor_upload/%s", safe_fn);
-
-    FILE *out_fp = fopen(dest_path, "wb");
-    if (!out_fp) {
-        printf("{\"success\":false,\"error\":\"Cannot open destination file for write\"}\n");
-        return;
-    }
+    if (mkdir(dir,0700) && errno != EEXIST) { rejected(); return; }
+    char dest_path[256], partial[280];
+    snprintf(dest_path, sizeof(dest_path), "%s/%s", dir, safe_fn);
+    snprintf(partial, sizeof(partial), "%s.part.XXXXXX", dest_path);
+    int fd = mkstemp(partial);
+    if (fd < 0) { rejected(); return; }
+    FILE *out_fp = fdopen(fd, "wb");
+    if (!out_fp) { close(fd); unlink(partial); rejected(); return; }
 
     sha256_ctx sctx;
     sha256_init(&sctx);
@@ -1797,12 +1787,13 @@ static void handle_action_upload_file(const char *filename) {
         total_written += nwritten;
         remaining -= nread;
     }
-    fclose(out_fp);
+    int failed = fclose(out_fp);
 
     char hash_hex[65];
     sha256_final_hex(&sctx, hash_hex);
 
-    if (total_written != total_len) {
+    if (failed || total_written != total_len || rename(partial, dest_path)) {
+        unlink(partial);
         printf("{\"success\":false,\"error\":\"Upload truncated\",\"expected\":%lld,\"received\":%lld}\n", total_len, total_written);
         return;
     }
@@ -1825,29 +1816,36 @@ static void handle_action_flash_firmware(const char *port, int baud) {
     printf("[JACKTOR-FLASH] Target port: %s @ %d bps\n", port, baud);
     fflush(stdout);
 
-    // 1. Enter maintenance mode by creating flashing lock
-    int lfd = open("/data/local/tmp/jacktor_flashing.lock", O_CREAT | O_WRONLY | O_TRUNC, 0666);
-    if (lfd >= 0) close(lfd);
-
-    // 2. Stop serial-bridge daemon and ensure USB port is fully released
-    printf("[JACKTOR-FLASH] Stopping serial-bridge daemon and holding port lock...\n");
-    fflush(stdout);
-    system("/data/adb/modules/jacktor-audio-framework/system/bin/serial-bridge stop >/dev/null 2>&1; /data/adb/modules/jacktor-audio-framework/system/bin/busybox fuser -k /dev/ttyUSB* 2>/dev/null; sleep 0.8");
-
-    const char *dir = "/data/local/tmp/jacktor_upload";
-    char cmd[1024];
-    struct stat st_boot, st_part, st_app;
-    int has_boot = (stat("/data/local/tmp/jacktor_upload/bootloader.bin", &st_boot) == 0 && st_boot.st_size > 0);
-    int has_part = (stat("/data/local/tmp/jacktor_upload/partitions.bin", &st_part) == 0 && st_part.st_size > 0);
-    int has_app = (stat("/data/local/tmp/jacktor_upload/amplifier.bin", &st_app) == 0 && st_app.st_size > 0);
-
-    if (!has_app) {
-        printf("[JACKTOR-FLASH-ERROR] amplifier.bin not found in %s!\n", dir);
-        fflush(stdout);
-        unlink("/data/local/tmp/jacktor_flashing.lock");
-        system("/data/adb/modules/jacktor-audio-framework/system/bin/serial-bridge start >/dev/null 2>&1 &");
+    signal(SIGPIPE, SIG_IGN);
+    // CGI may inherit SIG_IGN from httpd. system and pclose need waitable children.
+    signal(SIGCHLD, SIG_DFL);
+    char dir[128], path[196], cmd[1024];
+    if (!staging_path(dir,sizeof(dir)) || strcmp(port,"/dev/ttyUSB0") || baud != 921600) {
+        puts("[JACKTOR-FLASH-ERROR] Invalid transaction, port or baud");
         return;
     }
+    const char *files[] = {"bootloader.bin", "partitions.bin", "amplifier.bin"};
+    int present[3];
+    for (int i=0;i<3;i++) {
+        struct stat st;
+        snprintf(path,sizeof(path),"%s/%s",dir,files[i]);
+        present[i] = !lstat(path,&st) && S_ISREG(st.st_mode) && st.st_size > 0;
+    }
+    int has_boot = present[0], has_part = present[1];
+    if (!present[2] || has_boot != has_part) {
+        puts("[JACKTOR-FLASH-ERROR] Incomplete firmware transaction");
+        return;
+    }
+    const char *lock = "/data/local/tmp/jacktor_flashing.lock";
+    int lfd = open(lock, O_CREAT | O_WRONLY | O_EXCL | O_CLOEXEC, 0600);
+    if (lfd < 0) { puts("[JACKTOR-FLASH-ERROR] Flash lock unavailable"); return; }
+    close(lfd);
+    if (system("/data/adb/modules/jacktor-audio-framework/system/bin/serial-bridge stop >/dev/null 2>&1")) {
+        unlink(lock);
+        puts("[JACKTOR-FLASH-ERROR] Bridge stop failed");
+        return;
+    }
+    usleep(800000);
 
     const char *esputil_bin = "/data/adb/modules/jacktor-audio-framework/system/bin/esputil";
     if (access(esputil_bin, X_OK) != 0) {
@@ -1890,7 +1888,7 @@ static void handle_action_flash_firmware(const char *port, int baud) {
 
     if (flash_ok) {
         printf("\n[JACKTOR-FLASH] Flashing completed successfully with status 0.\n");
-        printf("[JACKTOR-FLASH] Restarting serial-bridge and waking amplifier...\n");
+        printf("[JACKTOR-FLASH] Restarting serial-bridge in standby...\n");
         fflush(stdout);
     } else {
         printf("\n[JACKTOR-FLASH-ERROR] Flashing exited with code %d.\n", exit_code);
@@ -1902,11 +1900,12 @@ static void handle_action_flash_firmware(const char *port, int baud) {
     usleep(500000);
 
     if (flash_ok) {
-        char resp[128];
-        send_amp_command("pwr-on", resp, sizeof(resp));
-        usleep(150000);
-        send_amp_command("bt-on", resp, sizeof(resp));
-        printf("[JACKTOR-FLASH-SUCCESS] Flash completed and amplifier operational.\n");
+        for (int i=0; i<3; ++i) {
+            snprintf(path,sizeof(path),"%s/%s",dir,files[i]);
+            unlink(path);
+        }
+        rmdir(dir);
+        puts("[JACKTOR-FLASH-SUCCESS] Flash completed. Standby retained.");
     } else {
         printf("[JACKTOR-FLASH-FAILED] Flash verification failed.\n");
     }
@@ -1975,6 +1974,12 @@ static void handle_action_stream(void) {
 
     while (fgets(buf, sizeof(buf), sfp)) {
         size_t blen = strlen(buf);
+        int has_nl = (blen > 0 && (buf[blen - 1] == '\n' || buf[blen - 1] == '\r'));
+        if (!has_nl && blen == sizeof(buf) - 1) {
+            int ch;
+            while ((ch = fgetc(sfp)) != EOF && ch != '\n') {}
+            continue;
+        }
         while (blen > 0 && (buf[blen - 1] == '\r' || buf[blen - 1] == '\n')) {
             buf[--blen] = '\0';
         }
@@ -1996,7 +2001,7 @@ int main(int argc, char **argv) {
     char action[64] = "status";
     char val[256] = "";
     char mode[64] = "";
-    char cmd[512] = "";
+    char cmd[8192] = "";
     char tweak[64] = "";
     char user[64] = "root";
     char pass[128] = "";
@@ -2013,7 +2018,7 @@ int main(int argc, char **argv) {
     int baud = 921600;
 
     const char *req_method = getenv("REQUEST_METHOD");
-    int is_cgi = (req_method != NULL);
+    int is_cgi = (req_method != NULL && *req_method);
 
     if (is_cgi) {
         if (strcmp(req_method, "OPTIONS") == 0) {
@@ -2071,6 +2076,7 @@ int main(int argc, char **argv) {
                     else if (strcmp(pair, "pass") == 0) safe_copy(pass, dec_val, sizeof(pass));
                     else if (strcmp(pair, "token") == 0) safe_copy(token, dec_val, sizeof(token));
                     else if (strcmp(pair, "new_pass") == 0) safe_copy(new_pass, dec_val, sizeof(new_pass));
+                    else if (strcmp(pair, "transaction") == 0) safe_copy(transaction, dec_val, sizeof(transaction));
                     else if (strcmp(pair, "filename") == 0) safe_copy(filename, dec_val, sizeof(filename));
                     else if (strcmp(pair, "port") == 0) safe_copy(port, dec_val, sizeof(port));
                     else if (strcmp(pair, "target_device") == 0) safe_copy(target_device, dec_val, sizeof(target_device));
@@ -2113,7 +2119,8 @@ int main(int argc, char **argv) {
                                 else if (strcmp(pair, "pass") == 0) safe_copy(pass, dec_val, sizeof(pass));
                                 else if (strcmp(pair, "token") == 0) safe_copy(token, dec_val, sizeof(token));
                                 else if (strcmp(pair, "new_pass") == 0) safe_copy(new_pass, dec_val, sizeof(new_pass));
-                                else if (strcmp(pair, "filename") == 0) safe_copy(filename, dec_val, sizeof(filename));
+                                else if (strcmp(pair, "transaction") == 0) safe_copy(transaction, dec_val, sizeof(transaction));
+                    else if (strcmp(pair, "filename") == 0) safe_copy(filename, dec_val, sizeof(filename));
                                 else if (strcmp(pair, "port") == 0) safe_copy(port, dec_val, sizeof(port));
                                 else if (strcmp(pair, "target_device") == 0) safe_copy(target_device, dec_val, sizeof(target_device));
                                 else if (strcmp(pair, "resampler_mode") == 0) safe_copy(resampler_mode_param, dec_val, sizeof(resampler_mode_param));
@@ -2207,7 +2214,7 @@ int main(int argc, char **argv) {
             calculate_sha256_hex(salt_buf, token_hex);
 
             mkdir(CONF_DIR, 0755);
-            write_file_str(TOKEN_FILE, token_hex);
+            if (write_file_str(TOKEN_FILE, token_hex)) return rejected();
             chmod(TOKEN_FILE, 0600);
 
             printf("{\"success\":true,\"authenticated\":true,\"token\":\"%s\",\"user\":\"%s\"}\n", token_hex, sys_user);
@@ -2364,7 +2371,7 @@ int main(int argc, char **argv) {
         // Forward to ESP32 Amplifier
         char esp_cmd[64];
         snprintf(esp_cmd, sizeof(esp_cmd), "setchannel %d", ch);
-        send_amp_command(esp_cmd, NULL, 0);
+        if (send_amp_command(esp_cmd, NULL, 0)) return rejected();
 
         const char *ch_name = (ch == 1) ? "LEFT" : (ch == 2) ? "RIGHT" : (ch == 3) ? "MONO" : "STEREO";
         printf("{\"success\":true,\"channel_mode\":%d,\"name\":\"%s\",\"message\":\"Channel mode set to %s\"}\n", ch, ch_name, ch_name);
@@ -2373,6 +2380,7 @@ int main(int argc, char **argv) {
 
     if (strcmp(action, "set_volume") == 0 || strcmp(action, "set_device_volume") == 0) {
         if (val[0]) {
+            if (strspn(val, "0123456789") != strlen(val) || strlen(val)>3) return rejected();
             char vcmd[128];
             snprintf(vcmd, sizeof(vcmd), "cmd media_session volume --stream 3 --set %s >/dev/null 2>&1", val);
             int res = system(vcmd);
@@ -2435,6 +2443,9 @@ int main(int argc, char **argv) {
     }
 
     if (strcmp(action, "audio_test") == 0) {
+        const char *arg = mode[0] ? mode : val;
+        if (*arg && strcmp(arg,"stop") && strcmp(arg,"start") && strcmp(arg,"sweep") &&
+            strspn(arg,"0123456789. ") != strlen(arg)) return rejected();
         char tcmd[256];
         snprintf(tcmd, sizeof(tcmd), "/data/adb/modules/jacktor-audio-framework/system/bin/audio-test %s >/dev/null 2>&1 &", mode[0] ? mode : (val[0] ? val : "start"));
         int res = system(tcmd);
@@ -2449,6 +2460,7 @@ int main(int argc, char **argv) {
             return 0;
         }
         char out_buf[4096] = "";
+        if (strcmp(cmd,"uptime") && strcmp(cmd,"df -h") && strcmp(cmd,"getprop ro.product.model")) return rejected();
         run_command_output(cmd, out_buf, sizeof(out_buf));
         char safe_out[8192];
         json_escape(out_buf, safe_out, sizeof(safe_out));
@@ -2638,6 +2650,8 @@ int main(int argc, char **argv) {
 
     if (strcmp(action, "media_action") == 0 || strcmp(action, "media") == 0) {
         const char *act = val[0] ? val : mode;
+        if (strcmp(act,"play") && strcmp(act,"pause") && strcmp(act,"play-pause") &&
+            strcmp(act,"next") && strcmp(act,"previous") && strcmp(act,"stop")) return rejected();
         char cmd_buf[128];
         snprintf(cmd_buf, sizeof(cmd_buf), "cmd media_session dispatch %s >/dev/null 2>&1", act);
         int res = system(cmd_buf);
@@ -2658,13 +2672,15 @@ int main(int argc, char **argv) {
         char cmd_buf[512];
         if (strcmp(bcmd, "set-baud") == 0) {
             int bval = baud > 0 ? baud : (val[0] ? atoi(val) : 921600);
+            if (bval != 921600) return rejected();
             snprintf(cmd_buf, sizeof(cmd_buf), "serial-bridge set-baud %d 2>&1", bval);
         } else if (strcmp(bcmd, "set-port") == 0) {
             const char *pval = port[0] ? port : (val[0] ? val : "/dev/ttyUSB0");
+            if (strcmp(pval,"/dev/ttyUSB0")) return rejected();
             snprintf(cmd_buf, sizeof(cmd_buf), "serial-bridge set-port %s 2>&1", pval);
-        } else if (val[0]) {
-            snprintf(cmd_buf, sizeof(cmd_buf), "serial-bridge %s %s 2>&1", bcmd, val);
         } else {
+            if (strcmp(bcmd,"start") && strcmp(bcmd,"stop") && strcmp(bcmd,"restart") &&
+                strcmp(bcmd,"status")) return rejected();
             snprintf(cmd_buf, sizeof(cmd_buf), "serial-bridge %s 2>&1", bcmd);
         }
         char out_buf[1024] = "";
@@ -2704,6 +2720,7 @@ int main(int argc, char **argv) {
             if (strcmp(v, "reset") == 0) {
                 snprintf(scmd, sizeof(scmd), "wm size reset >/dev/null 2>&1");
             } else {
+                if (!*v || strspn(v,"0123456789x") != strlen(v)) return rejected();
                 snprintf(scmd, sizeof(scmd), "wm size %s >/dev/null 2>&1", v);
             }
             int res = system(scmd);
@@ -2717,6 +2734,7 @@ int main(int argc, char **argv) {
             if (strcmp(v, "reset") == 0) {
                 snprintf(scmd, sizeof(scmd), "wm density reset >/dev/null 2>&1");
             } else {
+                if (!*v || strspn(v,"0123456789") != strlen(v)) return rejected();
                 snprintf(scmd, sizeof(scmd), "wm density %s >/dev/null 2>&1", v);
             }
             int res = system(scmd);

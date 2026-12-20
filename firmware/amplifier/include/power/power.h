@@ -3,7 +3,7 @@
 #include "power_fault.h"
 
 enum class PowerState : uint8_t { On, Standby };
-enum class PowerChangeReason : uint8_t { Button, Command, SmpsFaultDetect, FactoryReset };
+enum class PowerChangeReason : uint8_t { Button, Command, SmpsFaultDetect, FactoryReset, SystemFault };
 
 typedef void (*PowerStateListener)(PowerState prev, PowerState now, PowerChangeReason reason);
 
@@ -42,6 +42,7 @@ bool powerQccProtectFault();
 const char* powerInputModeStr();
 bool powerSmpsTripLatched();
 bool powerSmpsHwFaultLatched();
+void powerIsolateSpeaker();
 void powerTripSmps(SmpsFaultCause cause);
 void powerQualifySmps();
 SmpsFaultState powerGetSmpsFault();
@@ -53,6 +54,6 @@ bool powerIsRuntimeBypassActive(void);
 void powerSetSleepTimer(uint32_t minutes);
 uint32_t powerGetSleepRemainingMinutes();
 
-void powerSmpsStartSoftstart(uint32_t msDelay);
+bool powerSmpsFaultConfirmed(bool rawFault, uint32_t nowMs);
 bool powerSmpsSoftstartActive();
 bool powerSmpsIsValid();

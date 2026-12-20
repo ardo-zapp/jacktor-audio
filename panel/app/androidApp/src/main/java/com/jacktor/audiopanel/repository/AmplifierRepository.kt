@@ -14,6 +14,11 @@ import kotlinx.coroutines.flow.asStateFlow
 
 class AmplifierRepository {
 
+    companion object {
+        private const val TOTAL_SETUP_STEPS = 5
+        private const val TEMP_HOLD_GRACE_MS = 5000L
+    }
+
     private val _realtimeData = MutableStateFlow(RealtimeTelemetry())
     val realtimeData: StateFlow<RealtimeTelemetry> = _realtimeData.asStateFlow()
 
@@ -43,6 +48,31 @@ class AmplifierRepository {
     private var powerOnCommandTimestampMs: Long = 0L
     @Volatile
     private var hasSeenMcuPowerConfirm: Boolean = false
+    private var lastValidHeatC: Float? = null
+    private var lastValidHeatCAtMs: Long = 0L
+    private var lastValidHeatAb: Float? = null
+    private var lastValidHeatAbAtMs: Long = 0L
+    private var lastValidHeatD: Float? = null
+    private var lastValidHeatDAtMs: Long = 0L
+    private var lastValidHeatSmps: Float? = null
+    private var lastValidHeatSmpsAtMs: Long = 0L
+
+    private fun resolveTemp(incoming: Float?, lastVal: Float?, lastAtMs: Long, nowMs: Long): Pair<Float?, Long> {
+        if (incoming != null && incoming.isFinite() && incoming > -55f && incoming < 125f) {
+            return incoming to nowMs
+        }
+        if (lastVal != null && lastAtMs > 0L && (nowMs - lastAtMs) < TEMP_HOLD_GRACE_MS) {
+            return lastVal to lastAtMs
+        }
+        return null to 0L
+    }
+
+    private fun resetTempCache() {
+        lastValidHeatC = null; lastValidHeatCAtMs = 0L
+        lastValidHeatAb = null; lastValidHeatAbAtMs = 0L
+        lastValidHeatD = null; lastValidHeatDAtMs = 0L
+        lastValidHeatSmps = null; lastValidHeatSmpsAtMs = 0L
+    }
 
     private fun currentTimeBadge(): String {
         val raw = _slowData.value.time ?: latestTimeStr
@@ -51,6 +81,22 @@ class AmplifierRepository {
             return raw.substring(tIdx + 1, tIdx + 9)
         }
         return latestTimeStr
+    }
+
+    private val _stale = MutableStateFlow(true)
+    val stale = _stale.asStateFlow()
+
+    @Synchronized
+    fun markStale() {
+        _stale.value = true
+        resetTempCache()
+        _realtimeData.value = RealtimeTelemetry()
+        _spectrumBands.value = IntArray(_spectrumBands.value.size)
+        _slowData.value = _slowData.value.copy(
+            smps = null, heatC = null, heatAb = null, heatD = null, heatSmps = null,
+            thermal = null, bt = null, rtcC = null, vStby = Float.NaN,
+            vVdd = Float.NaN, vEsp = Float.NaN
+        )
     }
 
     @Synchronized
@@ -65,6 +111,7 @@ class AmplifierRepository {
     @Synchronized
     fun resetMcuSession() {
         clearAlertsAndErrors()
+        resetTempCache()
         val cur = _slowData.value
         _slowData.value = cur.copy(
             errors = emptyList(),
@@ -144,7 +191,7 @@ class AmplifierRepository {
         val newSmpsV = smpsV ?: cur.smpsV
         val newOverall = overallOverride ?: when {
             status == "FAIL" -> "FAIL"
-            step == 6 && status == "PASS" && (
+            step != null && step >= TOTAL_SETUP_STEPS && status == "PASS" && (
                 message.contains("Bluetooth GAIA", ignoreCase = true) ||
                     message.contains("Skipping check", ignoreCase = true)
                 ) -> "PASS"
@@ -164,6 +211,7 @@ class AmplifierRepository {
 
     @Synchronized
     fun processPacket(packet: TelemetryPacket) {
+        if (packet.rt != null || packet.hz1 != null) _stale.value = false
         val pktType = packet.type ?: ""
 
         when (pktType) {
@@ -191,29 +239,33 @@ class AmplifierRepository {
                     val rssiSuffix = if (res.bluetoothGaiaRssiDbm != null) " (${res.bluetoothGaiaRssiDbm} dBm)" else ""
                     val summaryLine1 = "DIAG REPORT: RTC=${(res.rtc ?: "-").uppercase()} | ADS1115=${(res.ads1115 ?: "-").uppercase()} | DS18B20=${(res.ds18b20 ?: "-").uppercase()}"
                     val summaryLine2 = "DIAG REPORT: SMPS=${(res.smps ?: "-").uppercase()} | SPK=${(res.spkProtect ?: "-").uppercase()} | BT_GAIA=${(res.bluetoothGaia ?: "-").uppercase()}$rssiSuffix"
-                    appendTerminalLog(step = 6, message = summaryLine1, status = "INFO")
-                    appendTerminalLog(step = 6, message = summaryLine2, status = "INFO")
+                    appendTerminalLog(step = TOTAL_SETUP_STEPS, message = summaryLine1, status = "INFO")
+                    appendTerminalLog(step = TOTAL_SETUP_STEPS, message = summaryLine2, status = "INFO")
                 }
-                val finalMsg = if (repStatus == "PASS") {
+                val bypassed = _setupState.value.logs.any { it.status == "WARN_BYPASSED" }
+                val finalMsg = if (bypassed) {
+                    "Diagnostics completed with bypass warnings. Waiting for runtime telemetry."
+                } else if (repStatus == "PASS") {
                     "All Self-Test Diagnostics Passed [ PASS ] — Entering Runtime Mode"
                 } else {
                     "Self-Test Diagnostics Failed [ FAIL ] — Protection Active"
                 }
                 appendTerminalLog(
-                    step = 6,
+                    step = TOTAL_SETUP_STEPS,
                     message = finalMsg,
-                    status = repStatus,
-                    overallOverride = if (repStatus == "PASS") "PASS" else "FAIL"
+                    status = if (bypassed) "WARN" else repStatus,
+                    overallOverride = if (bypassed) "RUNNING" else if (repStatus == "PASS") "PASS" else "FAIL"
                 )
                 return
             }
 
             "log" -> {
                 val msg = packet.msg ?: ""
-                if (msg.contains("[BOOT]", ignoreCase = true) ||
+                val isRebootLog = (msg.contains("[BOOT]", ignoreCase = true) && !msg.contains("SMPS valid", ignoreCase = true)) ||
                     msg.contains("ResetReason", ignoreCase = true) ||
                     msg.contains("Clearing latched error", ignoreCase = true) ||
-                    msg.contains("reboot...", ignoreCase = true)) {
+                    msg.contains("reboot...", ignoreCase = true)
+                if (isRebootLog) {
                     resetMcuSession()
                 }
                 val cur = _setupState.value
@@ -277,7 +329,7 @@ class AmplifierRepository {
         packet.rt?.let { rt ->
             val terminalBusy = _setupState.value.isActive && _setupState.value.overallStatus == "RUNNING"
 
-            // Skip 30Hz spectrum & slowData copies while full-screen boot terminal is actively running
+            // Skip 20Hz spectrum & slowData copies while full-screen boot terminal is actively running
             // so 100% of UI frame time goes to instant terminal rendering
             if (!terminalBusy) {
                 _realtimeData.value = rt
@@ -288,17 +340,26 @@ class AmplifierRepository {
                 }
 
                 val curSlow = _slowData.value
+                val (resolvedHeatC, cAt) = resolveTemp(rt.heatC, lastValidHeatC, lastValidHeatCAtMs, nowMs)
+                lastValidHeatC = resolvedHeatC; lastValidHeatCAtMs = cAt
+                val (resolvedHeatAb, abAt) = resolveTemp(rt.heatAb, lastValidHeatAb, lastValidHeatAbAtMs, nowMs)
+                lastValidHeatAb = resolvedHeatAb; lastValidHeatAbAtMs = abAt
+                val (resolvedHeatD, dAt) = resolveTemp(rt.heatD, lastValidHeatD, lastValidHeatDAtMs, nowMs)
+                lastValidHeatD = resolvedHeatD; lastValidHeatDAtMs = dAt
+                val (resolvedHeatSmps, smpsAt) = resolveTemp(rt.heatSmps, lastValidHeatSmps, lastValidHeatSmpsAtMs, nowMs)
+                lastValidHeatSmps = resolvedHeatSmps; lastValidHeatSmpsAtMs = smpsAt
+
                 val updatedSmps = (curSlow.smps ?: com.jacktor.audiopanel.model.SmpsData()).copy(
-                    v = rt.vSmps ?: curSlow.smps?.v ?: 0f,
+                    v = rt.vSmps ?: Float.NaN,
                     stage = curSlow.smps?.stage ?: if (rt.pwr == true) "armed" else "standby"
                 )
                 _slowData.value = curSlow.copy(
                     smps = updatedSmps,
-                    vStby = rt.vStby ?: curSlow.vStby,
-                    heatC = rt.heatC ?: curSlow.heatC,
-                    heatAb = rt.heatAb ?: curSlow.heatAb,
-                    heatD = rt.heatD ?: curSlow.heatD,
-                    heatSmps = rt.heatSmps ?: curSlow.heatSmps
+                    vStby = rt.vStby ?: Float.NaN,
+                    heatC = resolvedHeatC,
+                    heatAb = resolvedHeatAb,
+                    heatD = resolvedHeatD,
+                    heatSmps = resolvedHeatSmps
                 )
             }
 
@@ -324,7 +385,27 @@ class AmplifierRepository {
 
         packet.hz1?.let { slow ->
             slow.time?.let { latestTimeStr = it }
-            _slowData.value = slow
+            val (resolvedHeatC, cAt) = resolveTemp(slow.heatC, lastValidHeatC, lastValidHeatCAtMs, nowMs)
+            lastValidHeatC = resolvedHeatC; lastValidHeatCAtMs = cAt
+            val (resolvedHeatAb, abAt) = resolveTemp(slow.heatAb ?: slow.thermal?.classAb?.temp, lastValidHeatAb, lastValidHeatAbAtMs, nowMs)
+            lastValidHeatAb = resolvedHeatAb; lastValidHeatAbAtMs = abAt
+            val (resolvedHeatD, dAt) = resolveTemp(slow.heatD ?: slow.thermal?.classD?.temp, lastValidHeatD, lastValidHeatDAtMs, nowMs)
+            lastValidHeatD = resolvedHeatD; lastValidHeatDAtMs = dAt
+            val (resolvedHeatSmps, smpsAt) = resolveTemp(slow.heatSmps ?: slow.thermal?.smps?.temp, lastValidHeatSmps, lastValidHeatSmpsAtMs, nowMs)
+            lastValidHeatSmps = resolvedHeatSmps; lastValidHeatSmpsAtMs = smpsAt
+
+            val mergedThermal = slow.thermal?.copy(
+                classAb = slow.thermal.classAb?.copy(temp = resolvedHeatAb),
+                classD = slow.thermal.classD?.copy(temp = resolvedHeatD),
+                smps = slow.thermal.smps?.copy(temp = resolvedHeatSmps)
+            )
+            _slowData.value = slow.copy(
+                heatC = resolvedHeatC,
+                heatAb = resolvedHeatAb,
+                heatD = resolvedHeatD,
+                heatSmps = resolvedHeatSmps,
+                thermal = mergedThermal
+            )
             slow.nvs?.let { nvs ->
                 _nvsSettings.value = nvs
             }
@@ -339,19 +420,22 @@ class AmplifierRepository {
                     lastKnownInitializing = st.initializing
                     _isPowerOn.value = st.on
 
-                    if (st.on && (st.initializing || prevPwr == false)) {
-                        if (!_setupState.value.isActive && st.initializing) {
-                            startPowerOnTerminal("Amplifier Initializing — Running Power-On Self-Test...")
-                        }
-                    } else if (st.on && !st.initializing && prevInit) {
-                        val cur = _setupState.value
-                        if (cur.isActive && cur.overallStatus == "RUNNING") {
+                    val setup = _setupState.value
+                    val setupPastGrace = powerOnCommandTimestampMs == 0L || (nowMs - powerOnCommandTimestampMs >= 4000L)
+                    if (st.on && !st.initializing && setup.isActive && setup.overallStatus == "RUNNING") {
+                        if (setup.logs.any { it.status == "WARN_BYPASSED" }) {
+                            appendTerminalLog(TOTAL_SETUP_STEPS, "Running with bypass warnings", "WARN", overallOverride = "WARN")
+                        } else if (prevInit || setup.currentStep >= TOTAL_SETUP_STEPS || setupPastGrace) {
                             appendTerminalLog(
-                                step = 6,
+                                step = TOTAL_SETUP_STEPS,
                                 message = "System Self-Test Complete [ PASS ] — Entering Runtime Mode",
                                 status = "PASS",
                                 overallOverride = "PASS"
                             )
+                        }
+                    } else if (st.on && (st.initializing || prevPwr == false)) {
+                        if (!_setupState.value.isActive && st.initializing) {
+                            startPowerOnTerminal("Amplifier Initializing — Running Power-On Self-Test...")
                         }
                     } else if (!st.on) {
                         if (_setupState.value.isActive && _setupState.value.overallStatus != "FAIL") {

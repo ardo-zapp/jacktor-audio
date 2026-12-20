@@ -20,6 +20,8 @@
 #include <dirent.h>
 #include <time.h>
 #include <poll.h>
+#include <ctype.h>
+#include <pthread.h>
 #include <termios.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -250,7 +252,7 @@ static int open_hw_serial_port(ino_t *out_ino) {
         int fd = open(dev, O_RDWR | O_NOCTTY | O_NONBLOCK);
         if (fd >= 0) {
             set_nonblocking(fd);
-            configure_serial_fd(fd, g_baud);
+            if (configure_serial_fd(fd, g_baud)) { close(fd); continue; }
             if (strcmp(g_hw_port, dev) != 0) {
                 snprintf(g_hw_port, sizeof(g_hw_port), "%s", dev);
             }
@@ -391,58 +393,143 @@ static int get_stay_on_mode(void) {
     return STAY_ON_AUTO;
 }
 
-static int extract_json_object(const char *src, const char *key, char *dest, size_t dest_size) {
-    char search_key[64];
-    snprintf(search_key, sizeof(search_key), "\"%s\":", key);
-    const char *pos = strstr(src, search_key);
-    if (!pos) return 0;
-    pos += strlen(search_key);
-    while (*pos == ' ' || *pos == '\t') pos++;
-    if (*pos != '{') return 0;
+static pthread_mutex_t display_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t display_changed = PTHREAD_COND_INITIALIZER;
+static unsigned display_generation;
+static int display_target;
 
-    const char *start = pos;
-    int depth = 0;
-    while (*pos) {
-        if (*pos == '{') depth++;
-        else if (*pos == '}') {
-            depth--;
-            if (depth == 0) {
-                pos++;
-                size_t len = pos - start;
-                if (len < dest_size) {
-                    memcpy(dest, start, len);
-                    dest[len] = '\0';
-                    return 1;
+static void *display_owner(void *unused) {
+    (void)unused;
+    unsigned applied = 0;
+    for (;;) {
+        pthread_mutex_lock(&display_lock);
+        while (applied == display_generation) pthread_cond_wait(&display_changed, &display_lock);
+        applied = display_generation;
+        int detected_pwr = display_target;
+        pthread_mutex_unlock(&display_lock);
+        int mode = get_stay_on_mode();
+        if (detected_pwr == 1) {
+            if (mode == STAY_ON_ALWAYS || mode == STAY_ON_AUTO) {
+                {
+                    system("settings put system screen_off_timeout 2147483647 2>/dev/null; "
+                           "settings put global stay_on_while_plugged_in 7 2>/dev/null; "
+                           "svc power stayon true 2>/dev/null; "
+                           "input keyevent 224 2>/dev/null; "
+                           "(dumpsys activity activities 2>/dev/null | grep -E 'mResumedActivity|topResumedActivity' | grep -q 'com.jacktor.audiopanel') || "
+                           "am start -n com.jacktor.audiopanel/.MainActivity --activity-single-top >/dev/null 2>&1");
                 }
-                return 0;
+            } else {
+                {
+                    system("svc power stayon false 2>/dev/null; "
+                           "settings put global stay_on_while_plugged_in 0 2>/dev/null; "
+                           "settings put system screen_off_timeout 60000 2>/dev/null; "
+                           "input keyevent 224 2>/dev/null; "
+                           "(dumpsys activity activities 2>/dev/null | grep -E 'mResumedActivity|topResumedActivity' | grep -q 'com.jacktor.audiopanel') || "
+                           "am start -n com.jacktor.audiopanel/.MainActivity --activity-single-top >/dev/null 2>&1");
+                }
+            }
+        } else {
+            if (mode == STAY_ON_ALWAYS) {
+                {
+                    system("settings put system screen_off_timeout 2147483647 2>/dev/null; "
+                           "settings put global stay_on_while_plugged_in 7 2>/dev/null; "
+                           "svc power stayon true 2>/dev/null");
+                }
+            } else {
+                {
+                    system("svc power stayon false 2>/dev/null; "
+                           "settings put global stay_on_while_plugged_in 0 2>/dev/null; "
+                           "settings put system screen_off_timeout 60000 2>/dev/null");
+                }
             }
         }
-        pos++;
+
     }
-    return 0;
+    return NULL;
 }
 
+static const char *space(const char *p) { return p + strspn(p, " \t\r\n"); }
+static const char *json_string(const char *p) {
+    if (*p++ != '"') return NULL;
+    while (*p != '"') {
+        if ((unsigned char)*p < 32) return NULL;
+        if (*p++ == '\\') {
+            if (*p == 'u') {
+                p++;
+                for (int i=0; i<4; ++i) if (!isxdigit((unsigned char)*p++)) return NULL;
+            } else if (!*p || !strchr("\"\\/bfnrt", *p++)) return NULL;
+        }
+    }
+    return p+1;
+}
+
+struct frame { const char *hz, *rt; size_t hn, rn; int telemetry; };
+
+static const char *json_value(const char *p, unsigned depth, struct frame *f) {
+    if (depth > 24) return NULL;
+    if (*p == '"') return json_string(p);
+    if (*p == '{' || *p == '[') {
+        char end = *p == '{' ? '}' : ']';
+        p = space(p+1);
+        if (*p == end) return p+1;
+        for (;;) {
+            const char *key = p;
+            if (end == '}') {
+                p = json_string(p);
+                if (!p || *(p = space(p)) != ':') return NULL;
+                p = space(p+1);
+            }
+            const char *start = p;
+            p = json_value(p, depth+1, f);
+            if (!p) return NULL;
+            if (!depth) {
+                if (!strncmp(key, "\"type\"", 6)) f->telemetry = !strncmp(start, "\"telemetry\"", 11);
+                if (*start == '{' && !strncmp(key, "\"hz1\"", 5)) { f->hz=start; f->hn=p-start; }
+                if (*start == '{' && !strncmp(key, "\"rt\"", 4)) { f->rt=start; f->rn=p-start; }
+            }
+            p = space(p);
+            if (*p == end) return p+1;
+            if (*p != ',') return NULL;
+            p = space(p+1);
+        }
+    }
+    if (!strncmp(p,"true",4) || !strncmp(p,"null",4)) return p+4;
+    if (!strncmp(p,"false",5)) return p+5;
+    if (*p == '-') p++;
+    if (!isdigit((unsigned char)*p)) return NULL;
+    p += *p == '0' ? 1 : strspn(p,"0123456789");
+    if (*p == '.') {
+        if (!isdigit((unsigned char)*++p)) return NULL;
+        p += strspn(p,"0123456789");
+    }
+    if (*p == 'e' || *p == 'E') {
+        p++;
+        if (*p == '-' || *p == '+') p++;
+        if (!isdigit((unsigned char)*p)) return NULL;
+        p += strspn(p,"0123456789");
+    }
+    return p;
+}
+
+static char last_hz1_body[8192], last_rt_body[8192];
 static void handle_telemetry_line(const char *line, int *last_amp_pwr) {
     if (!line || line[0] != '{') return;
 
-    static char last_hz1_body[8192] = "";
-    static char last_rt_body[8192] = "";
-    static time_t last_cache_sec = 0;
-    time_t now = time(NULL);
-
-    int is_hz1 = (strstr(line, "\"hz1\"") != NULL);
-    int is_rt = (strstr(line, "\"rt\"") != NULL);
-
-    if (is_hz1) {
-        extract_json_object(line, "hz1", last_hz1_body, sizeof(last_hz1_body));
-    }
-    if (is_rt) {
-        extract_json_object(line, "rt", last_rt_body, sizeof(last_rt_body));
-    }
-
-    if (is_hz1 || is_rt || (now != last_cache_sec && strstr(line, "\"type\":\"telemetry\"") != NULL)) {
-        last_cache_sec = now;
-        FILE *tf = fopen(TELEM_CACHE_TMP, "w");
+    struct frame f = {0};
+    const char *end = json_value(line, 0, &f);
+    if (!end || *space(end) || !f.telemetry || (!f.hz && !f.rt)) return;
+    if (f.hn >= sizeof(last_hz1_body) || f.rn >= sizeof(last_rt_body)) return;
+    if (f.hz) { memcpy(last_hz1_body, f.hz, f.hn); last_hz1_body[f.hn]=0; }
+    if (f.rt) { memcpy(last_rt_body, f.rt, f.rn); last_rt_body[f.rn]=0; }
+    static long long last_ms;
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    long long ms = t.tv_sec*1000LL + t.tv_nsec/1000000;
+    if (ms - last_ms >= 300) {
+        last_ms = ms;
+        int cache_fd = open(TELEM_CACHE_TMP, O_CREAT|O_TRUNC|O_WRONLY|O_NOFOLLOW|O_CLOEXEC, 0644);
+        FILE *tf = cache_fd >= 0 ? fdopen(cache_fd, "w") : NULL;
+        if (!tf && cache_fd >= 0) close(cache_fd);
         if (tf) {
             if (last_hz1_body[0] && last_rt_body[0]) {
                 fprintf(tf, "{\"type\":\"telemetry\",\"rt\":%s,\"hz1\":%s}\n", last_rt_body, last_hz1_body);
@@ -454,9 +541,9 @@ static void handle_telemetry_line(const char *line, int *last_amp_pwr) {
                 fputs(line, tf);
                 fputc('\n', tf);
             }
-            fclose(tf);
-            chmod(TELEM_CACHE_TMP, 0666);
-            rename(TELEM_CACHE_TMP, TELEM_CACHE_FILE);
+            int bad = ferror(tf);
+            if (fclose(tf) || bad) unlink(TELEM_CACHE_TMP);
+            else rename(TELEM_CACHE_TMP, TELEM_CACHE_FILE);
         }
     }
 
@@ -475,78 +562,39 @@ static void handle_telemetry_line(const char *line, int *last_amp_pwr) {
 
     if (detected_pwr != -1 && detected_pwr != *last_amp_pwr) {
         *last_amp_pwr = detected_pwr;
-        int mode = get_stay_on_mode();
-        if (detected_pwr == 1) {
-            if (mode == STAY_ON_ALWAYS || mode == STAY_ON_AUTO) {
-                if (fork() == 0) {
-                    system("settings put system screen_off_timeout 2147483647 2>/dev/null; "
-                           "settings put global stay_on_while_plugged_in 7 2>/dev/null; "
-                           "svc power stayon true 2>/dev/null; "
-                           "input keyevent 224 2>/dev/null; "
-                           "(dumpsys activity activities 2>/dev/null | grep -E 'mResumedActivity|topResumedActivity' | grep -q 'com.jacktor.audiopanel') || "
-                           "am start -n com.jacktor.audiopanel/.MainActivity --activity-single-top >/dev/null 2>&1");
-                    _exit(0);
-                }
-            } else {
-                if (fork() == 0) {
-                    system("svc power stayon false 2>/dev/null; "
-                           "settings put global stay_on_while_plugged_in 0 2>/dev/null; "
-                           "settings put system screen_off_timeout 60000 2>/dev/null; "
-                           "input keyevent 224 2>/dev/null; "
-                           "(dumpsys activity activities 2>/dev/null | grep -E 'mResumedActivity|topResumedActivity' | grep -q 'com.jacktor.audiopanel') || "
-                           "am start -n com.jacktor.audiopanel/.MainActivity --activity-single-top >/dev/null 2>&1");
-                    _exit(0);
-                }
-            }
-        } else {
-            if (mode == STAY_ON_ALWAYS) {
-                if (fork() == 0) {
-                    system("settings put system screen_off_timeout 2147483647 2>/dev/null; "
-                           "settings put global stay_on_while_plugged_in 7 2>/dev/null; "
-                           "svc power stayon true 2>/dev/null");
-                    _exit(0);
-                }
-            } else {
-                if (fork() == 0) {
-                    system("svc power stayon false 2>/dev/null; "
-                           "settings put global stay_on_while_plugged_in 0 2>/dev/null; "
-                           "settings put system screen_off_timeout 60000 2>/dev/null");
-                    _exit(0);
-                }
-            }
-        }
+        pthread_mutex_lock(&display_lock);
+        display_target = detected_pwr;
+        ++display_generation;
+        pthread_cond_signal(&display_changed);
+        pthread_mutex_unlock(&display_lock);
     }
 }
 
-static void write_all_nonblocking(int fd, const char *buf, size_t len) {
-    if (fd < 0 || len == 0) return;
-    ssize_t unused = send(fd, buf, len, MSG_NOSIGNAL | MSG_DONTWAIT);
-    if (unused < 0 && (errno == ENOTSOCK || errno == EOPNOTSUPP)) {
-        unused = write(fd, buf, len);
+struct peer {
+    char input[16002], output[65536];
+    size_t used, sent, end;
+    int dropping;
+};
+static struct peer peers[MAX_CLIENTS+1];
+
+static void enqueue(struct peer *p, const char *line, size_t n) {
+    if (!n || line[n-1] != '\n' || n > sizeof(p->output)-(p->end-p->sent)) return;
+    if (p->end+n > sizeof(p->output)) {
+        memmove(p->output,p->output+p->sent,p->end-p->sent);
+        p->end -= p->sent;
+        p->sent = 0;
     }
-    (void)unused;
+    memcpy(p->output+p->end,line,n);
+    p->end += n;
 }
 
-static void write_serial_complete(int serial_fd, const char *buf, size_t len) {
-    if (serial_fd < 0 || len == 0) return;
-    size_t sent = 0;
-    int retries = 0;
-    while (sent < len && retries < 25) {
-        ssize_t n = write(serial_fd, buf + sent, len - sent);
-        if (n > 0) {
-            sent += (size_t)n;
-        } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-            usleep(1000);
-            retries++;
-        } else {
-            break;
-        }
-    }
-}
+static struct peer uart_out;
 
 static void run_multiplexer_daemon(void) {
     signal(SIGPIPE, SIG_IGN);
-    signal(SIGCHLD, SIG_IGN);
+    pthread_t owner;
+    if (pthread_create(&owner, NULL, display_owner, NULL)) return;
+    pthread_detach(owner);
     signal(SIGTERM, sig_handler);
     signal(SIGINT, sig_handler);
 
@@ -591,6 +639,7 @@ static void run_multiplexer_daemon(void) {
 
     char line_buf[LINE_BUF_SIZE];
     size_t line_len = 0;
+    int dropping = 0;
     int last_amp_pwr = -1;
     time_t last_health_check = time(NULL);
     time_t last_rx_time = time(NULL);
@@ -610,6 +659,11 @@ static void run_multiplexer_daemon(void) {
             if (serial_fd < 0) {
                 serial_fd = open_hw_serial_port(&serial_ino);
                 if (serial_fd >= 0) {
+                    line_len = 0;
+                    dropping = 1; // Discard any partial mid-line bytes until first clean newline
+                    memset(peers, 0, sizeof(peers));
+                    memset(&uart_out, 0, sizeof(uart_out));
+                    last_rt_body[0] = last_hz1_body[0] = 0;
                     last_rx_time = now;
                 }
             }
@@ -621,7 +675,7 @@ static void run_multiplexer_daemon(void) {
 
         if (serial_fd >= 0) {
             pfds[nfds].fd = serial_fd;
-            pfds[nfds].events = POLLIN;
+            pfds[nfds].events = POLLIN | (uart_out.end ? POLLOUT : 0);
             pfd_map[nfds] = -10; // serial_fd
             nfds++;
         }
@@ -639,7 +693,7 @@ static void run_multiplexer_daemon(void) {
         }
         if (pty_master_fd >= 0) {
             pfds[nfds].fd = pty_master_fd;
-            pfds[nfds].events = POLLIN;
+            pfds[nfds].events = POLLIN | (peers[MAX_CLIENTS].end ? POLLOUT : 0);
             pfd_map[nfds] = -13; // pty_master_fd
             nfds++;
         }
@@ -647,7 +701,7 @@ static void run_multiplexer_daemon(void) {
         for (int i = 0; i < MAX_CLIENTS; i++) {
             if (client_fds[i] >= 0) {
                 pfds[nfds].fd = client_fds[i];
-                pfds[nfds].events = POLLIN;
+                pfds[nfds].events = POLLIN | (peers[i].end ? POLLOUT : 0);
                 pfd_map[nfds] = i;
                 nfds++;
             }
@@ -664,12 +718,18 @@ static void run_multiplexer_daemon(void) {
 
             // 1. Hardware Serial Port (/dev/ttyUSB0)
             if (tag == -10) {
-                if (revents & (POLLERR | POLLHUP | POLLNVAL)) {
+                if (!(revents & POLLIN) && (revents & (POLLERR | POLLHUP | POLLNVAL))) {
                     log_msg("Hardware UART POLLERR/POLLHUP, closing fd and waiting for reconnect...");
                     close(serial_fd);
                     serial_fd = -1;
                     serial_ino = 0;
                     continue;
+                }
+                if ((revents & POLLOUT) && uart_out.end) {
+                    ssize_t wrote = write(serial_fd, uart_out.output + uart_out.sent,
+                                          uart_out.end - uart_out.sent);
+                    if (wrote > 0) uart_out.sent += wrote;
+                    if (uart_out.sent == uart_out.end) uart_out.sent = uart_out.end = 0;
                 }
                 if (revents & POLLIN) {
                     char rx_buf[4096];
@@ -681,13 +741,15 @@ static void run_multiplexer_daemon(void) {
                         for (ssize_t b = 0; b < n; b++) {
                             char ch = rx_buf[b];
                             if (ch == '\n' || ch == '\r') {
+                                if (dropping) { dropping = 0; continue; }
                                 if (line_len > 0) {
                                     line_buf[line_len] = '\n';
                                     for (int c = 0; c < MAX_CLIENTS; c++) {
                                         if (client_fds[c] >= 0) {
-                                            write_all_nonblocking(client_fds[c], line_buf, line_len + 1);
+                                            enqueue(&peers[c], line_buf, line_len + 1);
                                         }
                                     }
+                                    if (pty_master_fd >= 0) enqueue(&peers[MAX_CLIENTS], line_buf, line_len+1);
                                     line_buf[line_len] = '\0';
                                     handle_telemetry_line(line_buf, &last_amp_pwr);
                                     line_len = 0;
@@ -696,6 +758,7 @@ static void run_multiplexer_daemon(void) {
                                 if (line_len < sizeof(line_buf) - 2) {
                                     line_buf[line_len++] = ch;
                                 } else {
+                                    dropping = 1;
                                     line_len = 0;
                                 }
                             }
@@ -724,20 +787,21 @@ static void run_multiplexer_daemon(void) {
                         for (int c = 0; c < MAX_CLIENTS; c++) {
                             if (client_fds[c] < 0) {
                                 client_fds[c] = cfd;
-                                placed = 1;
+                                memset(&peers[c], 0, sizeof(peers[c]));
+                                placed = c+1;
                                 break;
                             }
                         }
                         if (!placed) {
                             close(cfd);
                         } else {
-                            char cached[4096];
+                            char cached[16384];
                             int tf = open(TELEM_CACHE_FILE, O_RDONLY);
                             if (tf >= 0) {
                                 ssize_t cn = read(tf, cached, sizeof(cached) - 1);
                                 close(tf);
                                 if (cn > 0) {
-                                    write_all_nonblocking(cfd, cached, (size_t)cn);
+                                    enqueue(&peers[placed-1], cached, (size_t)cn);
                                 }
                             }
                         }
@@ -754,7 +818,8 @@ static void run_multiplexer_daemon(void) {
                         for (int c = 0; c < MAX_CLIENTS; c++) {
                             if (client_fds[c] < 0) {
                                 client_fds[c] = cfd;
-                                placed = 1;
+                                memset(&peers[c], 0, sizeof(peers[c]));
+                                placed = c+1;
                                 break;
                             }
                         }
@@ -764,54 +829,32 @@ static void run_multiplexer_daemon(void) {
                     }
                 }
             }
-            // 4. PTY Master (/dev/ttyESP) TX -> Hardware UART
-            else if (tag == -13) {
+            else if (tag == -13 || (tag >= 0 && tag < MAX_CLIENTS)) {
+                int fd = tag == -13 ? pty_master_fd : client_fds[tag];
+                struct peer *p = &peers[tag == -13 ? MAX_CLIENTS : tag];
+                int gone = 0;
                 if (revents & POLLIN) {
-                    char tx_buf[1024];
-                    ssize_t n = read(pty_master_fd, tx_buf, sizeof(tx_buf));
-                    if (n > 0) {
-                        if (serial_fd < 0) {
-                            serial_fd = open_hw_serial_port(&serial_ino);
-                        }
-                        if (serial_fd >= 0) {
-                            write_serial_complete(serial_fd, tx_buf, (size_t)n);
-                        }
+                    char buf[4096];
+                    ssize_t n = read(fd, buf, sizeof(buf));
+                    gone = !n || (n < 0 && errno != EAGAIN && errno != EINTR);
+                    for (ssize_t i=0; i<n; i++) {
+                        if (buf[i] == '\n') {
+                            if (!p->dropping && p->used && serial_fd >= 0) {
+                                p->input[p->used++] = '\n';
+                                enqueue(&uart_out, p->input, p->used);
+                            }
+                            p->used = p->dropping = 0;
+                        } else if (!buf[i] || p->used >= 16000) p->dropping = 1;
+                        else if (buf[i] != '\r') p->input[p->used++] = buf[i];
                     }
+                } else if (revents & (POLLERR | POLLHUP | POLLNVAL)) gone = 1;
+                if (!gone && (revents & POLLOUT) && p->end && !(revents & POLLHUP)) {
+                    ssize_t n = write(fd,p->output+p->sent,p->end-p->sent);
+                    if (n > 0) p->sent += (size_t)n;
+                    else if (errno != EAGAIN && errno != EINTR && !(revents & POLLIN)) gone = 1;
+                    if (p->sent == p->end) p->sent = p->end = 0;
                 }
-            }
-            // 5. Connected TCP / Unix Client TX -> Hardware UART
-            else if (tag >= 0 && tag < MAX_CLIENTS) {
-                int cfd = client_fds[tag];
-                if (revents & (POLLERR | POLLHUP | POLLNVAL)) {
-                    close(cfd);
-                    client_fds[tag] = -1;
-                    continue;
-                }
-                if (revents & POLLIN) {
-                    char tx_buf[2048];
-                    ssize_t n = read(cfd, tx_buf, sizeof(tx_buf) - 2);
-                    if (n > 0) {
-                        if (tx_buf[n - 1] != '\n') {
-                            tx_buf[n++] = '\n';
-                        }
-                        tx_buf[n] = '\0';
-                        if (serial_fd < 0) {
-                            serial_fd = open_hw_serial_port(&serial_ino);
-                        }
-                        if (serial_fd >= 0) {
-                            write_serial_complete(serial_fd, tx_buf, (size_t)n);
-                        }
-                        if (strstr(tx_buf, "\"ping\"") == NULL && strstr(tx_buf, "\"get_commands\"") == NULL) {
-                            char lmsg[384];
-                            snprintf(lmsg, sizeof(lmsg), "TX -> UART (%zd bytes): %.320s", n, tx_buf);
-                            lmsg[strcspn(lmsg, "\r\n")] = '\0';
-                            log_msg(lmsg);
-                        }
-                    } else if (n == 0 || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK)) {
-                        close(cfd);
-                        client_fds[tag] = -1;
-                    }
-                }
+                if (gone && tag >= 0) { close(fd); client_fds[tag] = -1; }
             }
         }
     }
@@ -830,30 +873,23 @@ static void run_multiplexer_daemon(void) {
     unlink(PID_FILE);
 }
 
-static void stop_bridge(void) {
-    char buf[64];
-    if (read_file_trim(PID_FILE, buf, sizeof(buf))) {
-        pid_t pid = atoi(buf);
-        if (pid > 0 && pid != getpid()) {
-            kill(pid, SIGTERM);
-            usleep(200000);
-            kill(pid, SIGKILL);
-        }
+static int stop_bridge(void) {
+    // Match the daemon only. A command-line search also matches the CGI parent shell.
+    if (is_running()) {
+        pid_t pid = g_bridge_pid;
+        char path[64], name[64];
+        snprintf(path, sizeof(path), "/proc/%d/comm", (int)pid);
+        if (pid <= 1 || !read_file_trim(path, name, sizeof(name)) ||
+            strcmp(name, "serial-bridge") != 0) return 1;
+        if (kill(pid, SIGTERM) && errno != ESRCH) return 1;
+        for (int i = 0; i < 60 && kill(pid, 0) == 0; ++i) usleep(50000);
+        if (kill(pid, 0) == 0 || errno != ESRCH) return 1;
     }
     unlink(PID_FILE);
-    unlink("/data/local/tmp/serial_bridge_pty.pid");
-    unlink("/data/local/tmp/serial_telemetry.pid");
-    unlink("/data/local/tmp/serial_bridge_unix.pid");
-
-    char kill_cmd[256];
-    snprintf(kill_cmd, sizeof(kill_cmd),
-             "ps -ef | grep -E 'serial-bridge|socat.*(7777|ttyESP|ttyUSB|jacktor_telemetry|test_socket|test_listen)' | grep -v grep | awk '$2 != %d {print $2}' | xargs -r kill -9 2>/dev/null",
-             (int)getpid());
-    system(kill_cmd);
-
     unlink(g_pty_link);
-    unlink(DEFAULT_UNIX_SOCK);
+    unlink(g_unix_socket);
     printf("STOPPED\n");
+    return 0;
 }
 
 static int start_bridge(void) {
@@ -1017,10 +1053,10 @@ int main(int argc, char *argv[]) {
     if (strcmp(cmd, "start") == 0) {
         return start_bridge() ? 1 : 0;
     } else if (strcmp(cmd, "stop") == 0) {
-        stop_bridge();
+        if (stop_bridge()) return 1;
         return 0;
     } else if (strcmp(cmd, "restart") == 0) {
-        stop_bridge();
+        if (stop_bridge()) return 1;
         usleep(300000);
         return start_bridge() ? 1 : 0;
     } else if (strcmp(cmd, "status") == 0) {
@@ -1038,7 +1074,7 @@ int main(int argc, char *argv[]) {
         save_config();
         printf("BAUD_SET:%d\n", g_baud);
         if (is_running()) {
-            stop_bridge();
+            if (stop_bridge()) return 1;
             usleep(300000);
             start_bridge();
         }
@@ -1052,7 +1088,7 @@ int main(int argc, char *argv[]) {
         save_config();
         printf("PORT_SET:%s\n", g_hw_port);
         if (is_running()) {
-            stop_bridge();
+            if (stop_bridge()) return 1;
             usleep(300000);
             start_bridge();
         }

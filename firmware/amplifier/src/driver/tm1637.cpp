@@ -599,7 +599,7 @@ void tm1637Tick() {
 
     if (s_holdDurationMs > 0) {
         if (now - s_holdStartMs < s_holdDurationMs) {
-            // When setup/selftest is actively running steps 1-6, clear leftover hold so step numbers display immediately
+            // When setup/selftest is actively running steps 1-5, clear leftover hold so step numbers display immediately
             if (stateSelfTestGetStatus() == SelfTestStatus::RUNNING && stateSelfTestGetCurrentStep() > 0) {
                 s_holdDurationMs = 0;
             } else {
@@ -669,7 +669,7 @@ void tm1637Tick() {
                 tm1637ShowText("on");
             } else {
                 char sBuf[8];
-                snprintf(sBuf, sizeof(sBuf), "%u- 6", curStep);
+                snprintf(sBuf, sizeof(sBuf), "%u- 5", curStep);
                 tm1637ShowText(sBuf);
             }
         } else if (powerIsInitializing()) {

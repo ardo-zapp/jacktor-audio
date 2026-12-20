@@ -447,8 +447,10 @@ function reduceDozeJitter()
             # Disable Doze of the device
             dumpsys deviceidle disable all 1>"/dev/null" 2>&1
         elif [ $flag -lt 0 ]; then
-            # Enable Doze of the device
-            dumpsys deviceidle enable all 1>"/dev/null" 2>&1
+            # Preserve the panel network policy while the display sleeps.
+            if [ "$(getprop persist.jacktor.net_keepalive)" = "0" ]; then
+                dumpsys deviceidle enable all >/dev/null 2>&1
+            fi
         fi
         
         if [ $printStatus -gt 0 ]; then

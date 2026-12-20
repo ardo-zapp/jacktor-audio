@@ -21,6 +21,15 @@ android {
         }
     }
 
+    val releaseStore = providers.environmentVariable("JACKTOR_RELEASE_STORE_FILE").orNull
+    if (releaseStore != null) {
+        signingConfigs.create("release") {
+            storeFile = file(releaseStore)
+            storePassword = System.getenv("JACKTOR_RELEASE_STORE_PASSWORD")
+            keyAlias = System.getenv("JACKTOR_RELEASE_KEY_ALIAS")
+            keyPassword = System.getenv("JACKTOR_RELEASE_KEY_PASSWORD")
+        }
+    }
     buildTypes {
         release {
             isMinifyEnabled = false
@@ -28,7 +37,7 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("release")
         }
     }
     compileOptions {

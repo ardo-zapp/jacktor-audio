@@ -31,20 +31,25 @@ static void handleRtcSync(uint32_t targetEpoch) {
   forceTel = true;
 }
 
-void handleCmdPower(cJSON *item) {
+void handleCmdPower(cJSON *item, bool cmdBypass) {
   bool on = false;
-  bool bypass = false;
+  bool bypass = cmdBypass;
 
   if (cJSON_IsBool(item)) {
     on = cJSON_IsTrue(item);
   } else if (cJSON_IsObject(item)) {
     cJSON *val = cJSON_GetObjectItem(item, "state");
     if (!val) val = cJSON_GetObjectItem(item, "power");
-    if (val && cJSON_IsBool(val)) on = cJSON_IsTrue(val);
+    if (!cJSON_IsBool(val)) { sendAckErr("power", "invalid_state"); return; }
+    on = cJSON_IsTrue(val);
 
     cJSON *bItem = cJSON_GetObjectItem(item, "bypass");
     if (!bItem) bItem = cJSON_GetObjectItem(item, "temp_bypass");
-    if (bItem && cJSON_IsBool(bItem)) bypass = cJSON_IsTrue(bItem);
+    if ((bItem && !cJSON_IsBool(bItem)) || cJSON_GetArraySize(item) != (bItem ? 2 : 1)) {
+      sendAckErr("power", "invalid_fields");
+      return;
+    }
+    bypass = bypass || cJSON_IsTrue(bItem);
   } else {
     sendAckErr("power", "invalid");
     return;

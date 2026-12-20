@@ -122,13 +122,6 @@ class SettingsActivity : ComponentActivity() {
                         MainActivity.connectionManager?.sendCommand(cmdJson)
                     },
                     onSaveNvs = { key, value ->
-                        when (value) {
-                            is Boolean -> prefs.edit().putBoolean(key, value).apply()
-                            is Float -> prefs.edit().putFloat(key, value).apply()
-                            is Int -> prefs.edit().putInt(key, value).apply()
-                            is Long -> prefs.edit().putLong(key, value).apply()
-                            is String -> prefs.edit().putString(key, value).apply()
-                        }
                         val cmdStr = TelemetryParser.buildNvsConfigCommand(key, value)
                         MainActivity.connectionManager?.sendCommand(cmdStr)
                     }
@@ -155,10 +148,14 @@ object JacktorApiBridge {
                 readTimeout = 2500
                 requestMethod = "GET"
             }
+            if (action != "auth_login") com.jacktor.audiopanel.service.PanelSession.authorize(conn)
             val code = conn.responseCode
             val body = if (code == 200) conn.inputStream.bufferedReader().use { it.readText() } else null
             conn.disconnect()
-            if (!body.isNullOrBlank()) JSONObject(body) else null
+            if (!body.isNullOrBlank()) JSONObject(body).also {
+                if (action != "auth_login" && !it.optBoolean("authenticated", true))
+                    com.jacktor.audiopanel.service.PanelSession.invalidate()
+            } else null
         } catch (_: Exception) {
             null
         }
@@ -194,8 +191,6 @@ object JacktorApiBridge {
             if (passLine != null) {
                 val expected = passLine.substringAfter("password=").trim()
                 if (password == expected) return@withContext true
-            } else {
-                if (password == "furry2026") return@withContext true
             }
         } catch (_: Exception) {}
         false
@@ -1573,11 +1568,11 @@ private fun PowerRelaysAndBtTab(
     var spkPwr by remember(nvsData.spkPwr) { mutableStateOf(nvsData.spkPwr) }
     var sleepTimerMin by remember(slowData.sleepTimer) { mutableIntStateOf(slowData.sleepTimer) }
 
-    var btEnabled by remember(nvsData.btEn, slowData.inputs?.bt) {
-        mutableStateOf(slowData.inputs?.bt ?: nvsData.btEn)
+    var btEnabled by remember(nvsData.btEn) {
+        mutableStateOf(nvsData.btEn)
     }
-    var btAutoOffMin by remember(nvsData.btAutooff) {
-        mutableIntStateOf((nvsData.btAutooff / 60000L).toInt().coerceAtLeast(0))
+    var btAutoOffMin by remember(nvsData.btOffMin) {
+        mutableIntStateOf(nvsData.btOffMin.coerceAtLeast(0))
     }
     var eqPreset by remember(nvsData.eqPreset) { mutableIntStateOf(nvsData.eqPreset) }
     var bassBoost by remember(nvsData.bassBoost) { mutableStateOf(nvsData.bassBoost) }
@@ -1654,8 +1649,8 @@ private fun PowerRelaysAndBtTab(
     val isPowerInjected = (!isPowerOn && qccPwr)
     val btRssi = realtimeData?.btRssi ?: btData?.rssi ?: 0
     val sppState = btData?.sppState ?: if (sppConnected) "connected" else "idle"
-    val activeCodec = if (isPowerOn && sppConnected) (btData?.codec?.takeIf { it.isNotBlank() && it != "None" && it != "--" } ?: "--") else "--"
-    val espTxPower = if (isPowerOn) (btData?.espTxPower?.takeIf { it.isNotBlank() && it != "None" && it != "--" } ?: if (sppConnected) "Low-Noise (-12..-6 dBm)" else "--") else "--"
+    val activeCodec = if (sppConnected) (btData?.codec?.takeIf { it.isNotBlank() && it != "None" && it != "--" } ?: "--") else "--"
+    val espTxPower = if (btEnabled) (btData?.espTxPower?.takeIf { it.isNotBlank() && it != "None" && it != "--" } ?: if (sppConnected) "Low-Noise (-12..-6 dBm)" else "--") else "--"
 
     val (statusText, statusColor) = when {
         !qccPwr -> "POWER OFF" to Color(0xFF8B949E)
@@ -1722,7 +1717,7 @@ private fun PowerRelaysAndBtTab(
                 )
                 InfoRow(
                     label = "Signal Strength (RSSI)",
-                    value = if (isPowerOn && sppConnected && btRssi != 0) "$btRssi dBm" else "-- dBm"
+                    value = if (sppConnected && btRssi != 0) "$btRssi dBm" else "-- dBm"
                 )
                 InfoRow(
                     label = "ESP32 BT TX",
@@ -1769,7 +1764,7 @@ private fun PowerRelaysAndBtTab(
                     selected = btAutoOffMin == minVal,
                     onClick = {
                         btAutoOffMin = minVal
-                        onSaveNvs("bt_autooff", minVal * 60000L)
+                        onSaveNvs("bt_off_min", minVal)
                     }
                 )
             }
@@ -2317,7 +2312,7 @@ private fun ThermalAndSystemTab(
         ) {
             OutlinedButton(
                 onClick = {
-                    onSendRawCommand("temp-swap stereo subwoofer")
+                    onSendRawCommand("temp-swap stereo sub")
                     onSendRawCommand("temp-scan")
                 },
                 shape = RoundedCornerShape(4.dp),
@@ -2339,7 +2334,7 @@ private fun ThermalAndSystemTab(
             }
             OutlinedButton(
                 onClick = {
-                    onSendRawCommand("temp-swap subwoofer smps")
+                    onSendRawCommand("temp-swap sub smps")
                     onSendRawCommand("temp-scan")
                 },
                 shape = RoundedCornerShape(4.dp),
@@ -2414,7 +2409,7 @@ private fun ThermalAndSystemTab(
                             text = "SET SUBWOOFER",
                             selected = s.role == "class_d" || s.role == "subwoofer",
                             onClick = {
-                                onSendRawCommand("temp-assign subwoofer ${s.rom}")
+                                onSendRawCommand("temp-assign sub ${s.rom}")
                                 onSendRawCommand("temp-scan")
                             },
                             modifier = Modifier.weight(1f)

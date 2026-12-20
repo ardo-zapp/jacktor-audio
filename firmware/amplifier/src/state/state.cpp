@@ -1,3 +1,4 @@
+#include <mutex>
 #include "state.h"
 #include "protection_limits.h"
 #include "config.h"
@@ -25,9 +26,21 @@ static inline uint32_t millis() {
   return (uint32_t)(esp_timer_get_time() / 1000ULL);
 }
 
+static thread_local esp_err_t storageError = ESP_OK;
+int stateTakeStorageError() {
+    int result = storageError;
+    storageError = ESP_OK;
+    return result;
+}
+static esp_err_t storageResult(esp_err_t err) {
+    if (err != ESP_OK) storageError = err;
+    return err;
+}
+
 static nvs_handle_t get_nvs_handle(nvs_open_mode_t mode = NVS_READWRITE) {
     nvs_handle_t handle = 0;
-    nvs_open("jacktor_audio", mode, &handle);
+    auto err = nvs_open("jacktor_audio", mode, &handle);
+    if (mode == NVS_READWRITE) storageResult(err);
     return handle;
 }
 
@@ -40,12 +53,13 @@ static bool nvs_get_bool(const char* key, bool defaultVal) {
     return val != 0;
 }
 
-static void nvs_put_bool(const char* key, bool val) {
+static esp_err_t nvs_put_bool(const char* key, bool val) {
     nvs_handle_t handle = get_nvs_handle(NVS_READWRITE);
-    if (!handle) return;
-    nvs_set_u8(handle, key, val ? 1 : 0);
-    nvs_commit(handle);
+    if (!handle) return storageError;
+    auto err = nvs_set_u8(handle, key, val ? 1 : 0);
+    if (err == ESP_OK) err = nvs_commit(handle);
     nvs_close(handle);
+    return storageResult(err);
 }
 
 static uint8_t nvs_get_uchar(const char* key, uint8_t defaultVal) {
@@ -57,12 +71,13 @@ static uint8_t nvs_get_uchar(const char* key, uint8_t defaultVal) {
     return val;
 }
 
-static void nvs_put_uchar(const char* key, uint8_t val) {
+static esp_err_t nvs_put_uchar(const char* key, uint8_t val) {
     nvs_handle_t handle = get_nvs_handle(NVS_READWRITE);
-    if (!handle) return;
-    nvs_set_u8(handle, key, val);
-    nvs_commit(handle);
+    if (!handle) return storageError;
+    auto err = nvs_set_u8(handle, key, val);
+    if (err == ESP_OK) err = nvs_commit(handle);
     nvs_close(handle);
+    return storageResult(err);
 }
 
 static uint16_t nvs_get_ushort(const char* key, uint16_t defaultVal) {
@@ -74,12 +89,13 @@ static uint16_t nvs_get_ushort(const char* key, uint16_t defaultVal) {
     return val;
 }
 
-static void nvs_put_ushort(const char* key, uint16_t val) {
+static esp_err_t nvs_put_ushort(const char* key, uint16_t val) {
     nvs_handle_t handle = get_nvs_handle(NVS_READWRITE);
-    if (!handle) return;
-    nvs_set_u16(handle, key, val);
-    nvs_commit(handle);
+    if (!handle) return storageError;
+    auto err = nvs_set_u16(handle, key, val);
+    if (err == ESP_OK) err = nvs_commit(handle);
     nvs_close(handle);
+    return storageResult(err);
 }
 
 static uint32_t nvs_get_ulong(const char* key, uint32_t defaultVal) {
@@ -91,12 +107,13 @@ static uint32_t nvs_get_ulong(const char* key, uint32_t defaultVal) {
     return val;
 }
 
-static void nvs_put_ulong(const char* key, uint32_t val) {
+static esp_err_t nvs_put_ulong(const char* key, uint32_t val) {
     nvs_handle_t handle = get_nvs_handle(NVS_READWRITE);
-    if (!handle) return;
-    nvs_set_u32(handle, key, val);
-    nvs_commit(handle);
+    if (!handle) return storageError;
+    auto err = nvs_set_u32(handle, key, val);
+    if (err == ESP_OK) err = nvs_commit(handle);
     nvs_close(handle);
+    return storageResult(err);
 }
 
 static uint64_t nvs_get_u64_val(const char* key, uint64_t defaultVal) {
@@ -106,14 +123,6 @@ static uint64_t nvs_get_u64_val(const char* key, uint64_t defaultVal) {
     nvs_get_u64(handle, key, &val);
     nvs_close(handle);
     return val;
-}
-
-static void nvs_put_u64_val(const char* key, uint64_t val) {
-    nvs_handle_t handle = get_nvs_handle(NVS_READWRITE);
-    if (!handle) return;
-    nvs_set_u64(handle, key, val);
-    nvs_commit(handle);
-    nvs_close(handle);
 }
 
 static float nvs_get_float(const char* key, float defaultVal) {
@@ -130,14 +139,15 @@ static float nvs_get_float(const char* key, float defaultVal) {
     return defaultVal;
 }
 
-static void nvs_put_float(const char* key, float val) {
+static esp_err_t nvs_put_float(const char* key, float val) {
     nvs_handle_t handle = get_nvs_handle(NVS_READWRITE);
-    if (!handle) return;
+    if (!handle) return storageError;
     uint32_t raw;
     memcpy(&raw, &val, sizeof(float));
-    nvs_set_u32(handle, key, raw);
-    nvs_commit(handle);
+    auto err = nvs_set_u32(handle, key, raw);
+    if (err == ESP_OK) err = nvs_commit(handle);
     nvs_close(handle);
+    return storageResult(err);
 }
 
 static std::string nvs_get_string(const char* key, const char* defaultVal) {
@@ -157,12 +167,13 @@ static std::string nvs_get_string(const char* key, const char* defaultVal) {
     return std::string(defaultVal ? defaultVal : "");
 }
 
-static void nvs_put_string(const char* key, const std::string& val) {
+static esp_err_t nvs_put_string(const char* key, const std::string& val) {
     nvs_handle_t handle = get_nvs_handle(NVS_READWRITE);
-    if (!handle) return;
-    nvs_set_str(handle, key, val.c_str());
-    nvs_commit(handle);
+    if (!handle) return storageError;
+    auto err = nvs_set_str(handle, key, val.c_str());
+    if (err == ESP_OK) err = nvs_commit(handle);
     nvs_close(handle);
+    return storageResult(err);
 }
 
 static bool gOn = false;
@@ -192,9 +203,9 @@ static bool sBassBoost;
 static bool s3dAudio;
 static uint8_t sEqPreset;
 static uint8_t sChannelMode; // 0=Stereo, 1=Left, 2=Right, 3=Mono
-static uint64_t sTempAbRom;
-static uint64_t sTempDRom;
-static uint64_t sTempSmpsRom;
+static std::mutex romLock;
+static uint64_t roms[3];
+static constexpr char romKey[] = "temp_roles";
 
 static constexpr const char* K_SPK_PWR = "spk_pwr";
 static constexpr const char* K_FAN_MODE = "fan_mode";
@@ -268,13 +279,17 @@ static void loadFromNvs() {
   sPidSetpoint = nvs_get_float(K_PID_SP, 45.0f);
   sStbyOffset = nvs_get_float(K_STBY_OFS, V_STBY_OFFSET_V);
   sOtpThresh = nvs_get_float(K_OTP_THR, 85.0f);
-  sSmpsOv = nvs_get_float(K_SMPS_OV, 70.0f);
+  sSmpsOv = nvs_get_float(K_SMPS_OV, SMPS_OV_V);
+  if (sSmpsOv >= 69.9f && sSmpsOv <= 75.1f) {
+    sSmpsOv = SMPS_OV_V;
+    nvs_put_float(K_SMPS_OV, SMPS_OV_V);
+  }
   sStbyOv = nvs_get_float(K_STBY_OV, 14.5f);
   sStbyLow = nvs_get_float(K_STBY_LOW, 3.0f);
   if (!protection::validSmps(sSmpsCutV, sSmpsRecV, sSmpsOv)) {
     sSmpsCutV = SMPS_CUT_V;
     sSmpsRecV = SMPS_REC_V;
-    sSmpsOv = 70.0f;
+    sSmpsOv = SMPS_OV_V;
   }
   if (!protection::validThermal(sPidSetpoint, sOtpThresh)) {
     sPidSetpoint = 45.0f;
@@ -291,29 +306,42 @@ static void loadFromNvs() {
   sEqPreset = nvs_get_uchar(K_EQ_PRESET, 0);
   sChannelMode = nvs_get_uchar(K_CH_MODE, 0);
 
-  sTempAbRom = nvs_get_u64_val(K_TEMP_AB_ROM, DS18B20_ADDR_CLASS_AB_DEFAULT);
-  sTempDRom = nvs_get_u64_val(K_TEMP_D_ROM, DS18B20_ADDR_CLASS_D_DEFAULT);
-  sTempSmpsRom = nvs_get_u64_val(K_TEMP_SMPS_ROM, DS18B20_ADDR_SMPS_DEFAULT);
+  std::lock_guard<std::mutex> lock(romLock);
+  roms[0] = nvs_get_u64_val(K_TEMP_AB_ROM, DS18B20_ADDR_CLASS_AB_DEFAULT);
+  roms[1] = nvs_get_u64_val(K_TEMP_D_ROM, DS18B20_ADDR_CLASS_D_DEFAULT);
+  roms[2] = nvs_get_u64_val(K_TEMP_SMPS_ROM, DS18B20_ADDR_SMPS_DEFAULT);
+  auto handle = get_nvs_handle(NVS_READONLY);
+  if (handle) {
+    uint64_t stored[3];
+    size_t size = sizeof(stored);
+    if (nvs_get_blob(handle, romKey, stored, &size) == ESP_OK && size == sizeof(stored))
+      memcpy(roms, stored, size);
+    nvs_close(handle);
+  }
 }
 
 uint64_t stateGetTempRom(uint8_t role) {
-  if (role == 0) return sTempAbRom;
-  if (role == 1) return sTempDRom;
-  if (role == 2) return sTempSmpsRom;
-  return 0;
+  std::lock_guard<std::mutex> lock(romLock);
+  return role < 3 ? roms[role] : 0;
 }
 
-void stateSetTempRom(uint8_t role, uint64_t rom) {
-  if (role == 0) {
-    sTempAbRom = rom;
-    nvs_put_u64_val(K_TEMP_AB_ROM, rom);
-  } else if (role == 1) {
-    sTempDRom = rom;
-    nvs_put_u64_val(K_TEMP_D_ROM, rom);
-  } else if (role == 2) {
-    sTempSmpsRom = rom;
-    nvs_put_u64_val(K_TEMP_SMPS_ROM, rom);
-  }
+int stateSetTempRom(uint8_t role, uint64_t rom, int swapWith) {
+  std::lock_guard<std::mutex> lock(romLock);
+  if (role >= 3 || swapWith >= 3 || swapWith == role) return ESP_ERR_INVALID_ARG;
+  uint64_t next[3];
+  memcpy(next, roms, sizeof(next));
+  if (swapWith >= 0) std::swap(next[role], next[swapWith]);
+  else next[role] = rom;
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < i; ++j)
+      if (next[i] && next[i] == next[j]) return ESP_ERR_INVALID_ARG;
+  auto handle = get_nvs_handle();
+  if (!handle) return storageError;
+  auto err = nvs_set_blob(handle, romKey, next, sizeof(next));
+  if (err == ESP_OK) err = nvs_commit(handle);
+  nvs_close(handle);
+  if (err == ESP_OK) memcpy(roms, next, sizeof(next));
+  return storageResult(err);
 }
 
 void stateInit() {
@@ -561,13 +589,14 @@ static uint32_t stSmpsRequestedAtMs = 0;
 static uint32_t stSmpsSampleAtMs = 0;
 static uint8_t stSmpsGoodSamples = 0;
 static constexpr uint32_t SMPS_RELAY_APPLY_TIMEOUT_MS = 1000;
-static constexpr uint32_t SMPS_CHARGE_TIMEOUT_MS = 4500;
 static constexpr uint32_t SMPS_SETTLE_MS = 1500;
+static constexpr uint32_t SMPS_SETTLE_WINDOW_MS = 2800;
 static constexpr uint8_t SMPS_REQUIRED_SAMPLES = 3;
+static constexpr uint32_t SMPS_SAMPLE_START_MS =
+    std::max<uint32_t>(SMPS_SOFTSTART_MS, SMPS_SETTLE_MS);
+static constexpr uint32_t SMPS_CHARGE_TIMEOUT_MS = SMPS_SAMPLE_START_MS + SMPS_SETTLE_WINDOW_MS;
+static_assert(SMPS_SAMPLE_START_MS < SMPS_CHARGE_TIMEOUT_MS);
 static bool st_s4_logged = false;
-static bool st_s4_entry_logged = false;
-static bool st_s4_pass_logged = false;
-static uint32_t stStep4StartMs = 0;
 static bool st_s5_logged = false;
 static bool st_s5_msg_logged = false;
 static bool st_s6_logged = false;
@@ -607,9 +636,6 @@ void stateSelfTestReset() {
     stSmpsSampleAtMs = 0;
     stSmpsGoodSamples = 0;
     st_s4_logged = false;
-    st_s4_entry_logged = false;
-    st_s4_pass_logged = false;
-    stStep4StartMs = 0;
     st_s5_logged = false;
     st_s5_msg_logged = false;
     st_s6_logged = false;
@@ -626,24 +652,45 @@ static void stateSelfTestFail(int step, const char* msg, const char* errCode) {
     const int dlen = snprintf(dbg, sizeof(dbg), "[SETUP_FAIL] Step %d: %s (%s)", step, msg ? msg : "", errCode ? errCode : "");
     dbg[std::clamp(dlen, 0, static_cast<int>(sizeof(dbg) - 1))] = '\0';
 
-    if (step == 6 && powerIsRuntimeBypassActive()) {
+    if (powerIsRuntimeBypassActive()) {
         sendDebugLog(dbg);
-        sendSelfTestProgress(step, msg, "WARN_BYPASSED");
-        commsLog("warn", "Setup error detected but bypassed due to active runtime bypass!");
+        if (step == 3) {
+            char bypassMsg[128];
+            snprintf(bypassMsg, sizeof(bypassMsg), "%s (BYPASS SKIP)", msg ? msg : "SMPS_FAULT");
+            sendSelfTestProgress(step, bypassMsg, "WARN_BYPASSED");
+            commsLog("warn", bypassMsg);
+            st_s4_logged = true;
+            st_s5_logged = true;
+            stStep5StartMs = millis();
+        } else {
+            sendSelfTestProgress(step, msg, "WARN_BYPASSED");
+            commsLog("warn", msg);
+        }
+        if (step == 2) st_s8_logged = true;
+        if (step == 4) {
+            powerIsolateSpeaker();
+            st_s6_logged = st_s7_logged = true;
+            stStep6StartMs = millis();
+        }
+        if (step == 5) {
+            stBtStepActive = stBtConnectAllowed = false;
+            stStatus = SelfTestStatus::FINISHED;
+            stFanDuty = 2000;
+            powerCompleteSelfTest();
+        }
         return;
     }
     stBtStepActive = false;
     stBtConnectAllowed = false;
-    powerSetMainRelay(false, step == 3 ? PowerChangeReason::SmpsFaultDetect : PowerChangeReason::Command);
+    powerSetMainRelay(false, step == 3 ? PowerChangeReason::SmpsFaultDetect : PowerChangeReason::SystemFault);
     sendDebugLog(dbg);
     sendSelfTestProgress(step, msg, "FAIL");
 
     // Generate skip reports for remaining untested steps
     if (step < 2) sendSelfTestProgress(2, "Hardware Sensor Check (I2C/1-Wire)", "SKIP");
     if (step < 3) sendSelfTestProgress(3, "SMPS Main Power Relay Setup", "SKIP");
-    if (step < 4) sendSelfTestProgress(4, "Audio Input Relays Setup", "SKIP");
-    if (step < 5) sendSelfTestProgress(5, "Speaker Protection Setup", "SKIP");
-    if (step < 6) sendSelfTestProgress(6, "Bluetooth GAIA Scan & Connection", "SKIP");
+    if (step < 4) sendSelfTestProgress(4, "Speaker Protection Setup", "SKIP");
+    if (step < 5) sendSelfTestProgress(5, "Bluetooth GAIA Scan & Connection", "SKIP");
 
     stStatus = SelfTestStatus::FINISHED;
     stFanDuty = 2000;
@@ -791,24 +838,33 @@ void stateTick() {
             const uint32_t now = millis();
             if (!powerHwSmpsOn()) {
                 if (now - stSmpsRequestedAtMs >= SMPS_RELAY_APPLY_TIMEOUT_MS) {
-                    powerTripSmps(SmpsFaultCause::Hardware);
+                    powerTripSmps(powerHwReadSmpsFault() ? SmpsFaultCause::Hardware : SmpsFaultCause::Undervoltage);
                 }
                 return;
             }
             const uint32_t relayOnAt = powerHwSmpsOnSince();
             const uint32_t chargeMs = now - relayOnAt;
             const auto sample = sensorsGetVoltage(ADS_CHANNEL_SMPS);
-            const bool fault = powerHwReadSmpsFault();
             const uint32_t sampleChargeMs = sample.sampledAtMs - relayOnAt;
             const bool valid = sample.status == VoltageSampleStatus::Valid && sampleChargeMs <= chargeMs;
-            const bool inWindow = valid && sampleChargeMs >= SMPS_SETTLE_MS &&
-                                  sampleChargeMs <= SMPS_CHARGE_TIMEOUT_MS;
-
-            if (valid && sample.volts > stateSmpsOvThresh()) {
+            if (valid && sample.volts > SMPS_HARD_OV_V) {
                 powerTripSmps(SmpsFaultCause::Overvoltage);
                 return;
             }
-            if (fault || !inWindow || sample.volts < stateSmpsRecoveryV()) {
+            const bool softstartActive = powerSmpsSoftstartActive() || chargeMs < SMPS_SAMPLE_START_MS;
+            if (softstartActive) {
+                powerSmpsFaultConfirmed(false, now);
+                return;
+            }
+            const bool fault = powerHwReadSmpsFault();
+            if (powerSmpsFaultConfirmed(fault, now)) {
+                powerTripSmps(SmpsFaultCause::Hardware);
+                return;
+            }
+            const bool inWindow = valid && sampleChargeMs >= SMPS_SAMPLE_START_MS &&
+                                  sampleChargeMs <= SMPS_CHARGE_TIMEOUT_MS;
+            if (fault) return;
+            if (!inWindow || sample.volts < stateSmpsRecoveryV() || sample.volts > stateSmpsOvThresh()) {
                 stSmpsGoodSamples = 0;
                 stSmpsSampleAtMs = sample.sampledAtMs;
             } else if (sample.sampledAtMs != stSmpsSampleAtMs) {
@@ -817,45 +873,33 @@ void stateTick() {
             }
 
             if (stSmpsGoodSamples >= SMPS_REQUIRED_SAMPLES) {
-                char message[128];
-                snprintf(message, sizeof(message), "Checking SMPS Main Power Relay: SMPS = %.1f V [ PASS ]", sample.volts);
+                char message[96];
+                snprintf(message, sizeof(message),
+                         "Checking SMPS Main Power Relay: SMPS = %.2f V [ PASS ]",
+                         sample.volts);
                 powerQualifySmps();
                 stRes.smps_fault_ok = true;
                 st_s4_logged = true;
+                st_s5_logged = true;
+                stStep5StartMs = millis();
                 sendSelfTestProgress(3, message, "PASS", sample.volts);
             } else if (chargeMs >= SMPS_CHARGE_TIMEOUT_MS) {
-                powerTripSmps(fault ? SmpsFaultCause::Hardware :
-                              !valid ? SmpsFaultCause::Sensor : SmpsFaultCause::Undervoltage);
+                const SmpsFaultCause cause = !valid ? SmpsFaultCause::Sensor :
+                    (sample.volts > stateSmpsOvThresh() ? SmpsFaultCause::Overvoltage : SmpsFaultCause::Undervoltage);
+                powerTripSmps(cause);
                 return;
             }
         }
 
-        // Step 4: Audio Input Relays Setup (dedicated 2.5 second visible step)
-        if (st_s4_logged && !st_s5_logged) {
-            stCurrentStep = 4;
-            if (stStep4StartMs == 0) {
-                stStep4StartMs = millis();
-            }
-            if (!st_s4_entry_logged) {
-                sendSelfTestProgress(4, "Activating Audio Input Relays Setup...", "RUNNING");
-                powerHwSetRelayAudio(true);
-                st_s4_entry_logged = true;
-            }
-            if (!st_s4_pass_logged && (millis() - stStep4StartMs >= 1000)) {
-                sendSelfTestProgress(4, "Checking Audio Input Relays... [ PASS ]", "PASS");
-                st_s4_pass_logged = true;
-            }
-            if (millis() - stStep4StartMs >= 2500) {
-                st_s5_logged = true;
-                stStep5StartMs = millis();
-            }
-        }
-
-        // Step 5a: Speaker Protector Relay Activation (with 1.0s delay)
+        // Step 4a: Speaker Protector Relay Activation (with 1.0s delay)
         if (st_s5_logged && !st_s6_logged) {
-            stCurrentStep = 5;
+            stCurrentStep = 4;
+            if (powerGetSmpsFault().active || powerOtpFault()) {
+                stateSelfTestFail(4, "Speaker isolated by supply or thermal fault", "e-03");
+                return;
+            }
             if (!stateSpeakerPowerOn()) {
-                sendSelfTestProgress(5, "Speaker Protector disabled in settings - Skipping check [ PASS ]", "PASS");
+                sendSelfTestProgress(4, "Speaker Protector disabled in settings - Skipping check [ PASS ]", "PASS");
                 stRes.spk_fault_ok = true;
                 st_s6_logged = true;
                 st_s7_logged = true;
@@ -863,7 +907,7 @@ void stateTick() {
             } else {
                 if (stStep5StartMs == 0) {
                     stStep5StartMs = millis();
-                    sendSelfTestProgress(5, "Activating Speaker Protector Relay Setup (1 sec delay)...", "RUNNING");
+                    sendSelfTestProgress(4, "Activating Speaker Protector Relay Setup (1 sec delay)...", "RUNNING");
                 }
                 if (millis() - stStep5StartMs >= 1000) {
                     powerHwSetSpeakerPins(true); // Power up speaker protection circuit after 1 sec delay!
@@ -873,33 +917,33 @@ void stateTick() {
             }
         }
 
-        // Step 5b: Speaker Protector Stabilization Completion & HW Fault Check (6.0s stabilization)
+        // Step 4b: Speaker Protector Stabilization Completion & HW Fault Check (6.0s stabilization)
         if (st_s6_logged && !st_s7_logged) {
-            stCurrentStep = 5;
+            stCurrentStep = 4;
             if (!powerHwSpeakerOn()) {
                 if (millis() - stStep5StabStartMs >= SMPS_RELAY_APPLY_TIMEOUT_MS) {
                     stRes.spk_fault_ok = false;
-                    stateSelfTestFail(5, "Speaker protection relay failed to energize", "e-03");
+                    stateSelfTestFail(4, "Speaker protection relay failed to energize", "e-03");
                 }
                 return;
             }
             uint32_t spkElapsed = millis() - powerHwSpeakerOnSince();
 
             if (spkElapsed >= 300 && !st_s5_msg_logged) {
-                sendSelfTestProgress(5, "Speaker Protector Stabilization: 6 sec...", "RUNNING");
+                sendSelfTestProgress(4, "Speaker Protector Stabilization: 6 sec...", "RUNNING");
                 st_s5_msg_logged = true;
             }
 
             if (spkElapsed >= SPK_PROTECT_ARM_MS) {
                 if (!powerHwReadSpkProtect()) {
-                    sendSelfTestProgress(5, "Checking Speaker Protector Status - Notice / Trip Detected", "FAIL");
+                    powerIsolateSpeaker();
                     stRes.spk_fault_ok = false;
                     st_s7_logged = true;
-                    stateSelfTestFail(5, "Speaker Protection HW Fault Detected (DC Offset / Relay Fail)", "e-03");
+                    stateSelfTestFail(4, "Speaker Protection HW Fault Detected (DC Offset / Relay Fail)", "e-03");
                     return;
                 } else {
-                    sendSelfTestProgress(5, "Speaker Protector Stabilization: 6 sec... [ PASS ]", "PASS");
-                    sendSelfTestProgress(5, "Checking Speaker Protector Status... [ PASS ]", "PASS");
+                    sendSelfTestProgress(4, "Speaker Protector Stabilization: 6 sec... [ PASS ]", "PASS");
+                    sendSelfTestProgress(4, "Checking Speaker Protector Status... [ PASS ]", "PASS");
                     stRes.spk_fault_ok = true;
                 }
                 st_s7_logged = true;
@@ -907,11 +951,11 @@ void stateTick() {
             }
         }
 
-        // Step 6: Bluetooth GAIA Scan & Connection Test (Final Step)
+        // Step 5: Bluetooth GAIA Scan & Connection Test (Final Step)
         if (st_s7_logged) {
-            stCurrentStep = 6;
+            stCurrentStep = 5;
             if (!stateBtEnabled()) {
-                sendSelfTestProgress(6, "Bluetooth QCC module disabled in settings - Skipping check [ PASS ]", "PASS");
+                sendSelfTestProgress(5, "Bluetooth QCC module disabled in settings - Skipping check [ PASS ]", "PASS");
                 stRes.gaia_bt_ok = true;
                 stRes.gaia_rssi = 0;
                 stBtStepActive = false;
@@ -943,22 +987,27 @@ void stateTick() {
                 s_st6LastFailCount = 0;
                 stBtConnectAllowed = false;
 
-                sendSelfTestProgress(6, "Powering ON QCC5125 Bluetooth Module...", "RUNNING");
+                sendSelfTestProgress(5, "Powering ON QCC5125 Bluetooth Module...", "RUNNING");
                 powerApplyBtHardware(); // Power ON QCC right here before checking GPIO 5!
-                gaiaResetConnectionState();
-                sendSelfTestProgress(6, "Checking QCC5125 Power Detect Pin (GPIO 5)...", "RUNNING");
+                if (!gaiaIsConnected()) gaiaResetConnectionState();
+                sendSelfTestProgress(5, "Checking QCC5125 Power Detect Pin (GPIO 5)...", "RUNNING");
                 st_s9_logged = true;
             }
 
             uint32_t step6Elapsed = millis() - stStep6StartMs;
 
             // Common success handler: whenever connected, mark PASS and finish self-test
-            // Wait at least 1.5s so that "6- 6" is clearly visible on the 7-segment display
-            if (gaiaIsConnected() && step6Elapsed >= 1500) {
+            // Wait at least 1.5s so that "5- 5" is clearly visible on the 7-segment display
+            if (!powerHwReadBtReady() && s_st6Phase != St6Phase::POWER_CYCLE_WAIT &&
+                s_st6Phase != St6Phase::POST_CYCLE_WAIT_READY) {
+                gaiaDisconnect();
+                stateSelfTestFail(5, "QCC power detect LOW", "e-04");
+                return;
+            }
+            if (powerHwReadBtReady() && gaiaIsConnected() && step6Elapsed >= 1500) {
                 stRes.gaia_bt_ok = true;
                 stRes.gaia_rssi = gaiaGetLastRssi();
-                sendSelfTestProgress(6, "Checking Bluetooth GAIA Connection... [ PASS ]", "PASS");
-                gaiaSendCommand(CMD_GET_CURRENT_RSSI);
+                sendSelfTestProgress(5, "Checking Bluetooth GAIA Connection... [ PASS ]", "PASS");
                 stBtStepActive = false;
                 stBtConnectAllowed = false;
                 stStatus = SelfTestStatus::FINISHED;
@@ -971,22 +1020,22 @@ void stateTick() {
             if (s_st6Phase == St6Phase::WAIT_QCC_READY) {
                 stBtConnectAllowed = false;
                 if (powerHwReadBtReady()) {
-                    sendSelfTestProgress(6, "Checking QCC5125 Power Detect Pin... [ PASS ]", "PASS");
-                    sendSelfTestProgress(6, "Waiting for QCC5125 Bluetooth stack to initialize...", "RUNNING");
+                    sendSelfTestProgress(5, "Checking QCC5125 Power Detect Pin... [ PASS ]", "PASS");
+                    sendSelfTestProgress(5, "Waiting for QCC5125 Bluetooth stack to initialize...", "RUNNING");
                     s_st6Phase = St6Phase::WAIT_BT_BOOT;
                     s_st6PhaseStartMs = millis();
                 } else if (millis() - s_st6PhaseStartMs >= 3500) {
                     stRes.gaia_bt_ok = false;
                     stBtConnectAllowed = false;
                     stBtStepActive = false;
-                    stateSelfTestFail(6, "QCC5125 Power Detect Pin (GPIO 5) LOW / Module Off — Aborting Bluetooth connection", "e-04");
+                    stateSelfTestFail(5, "QCC5125 Power Detect Pin (GPIO 5) LOW / Module Off — Aborting Bluetooth connection", "e-04");
                     return;
                 }
             }
             else if (s_st6Phase == St6Phase::WAIT_BT_BOOT) {
                 stBtConnectAllowed = false;
                 if (millis() - s_st6PhaseStartMs >= 2400) {
-                    sendSelfTestProgress(6, "Connecting Bluetooth GAIA Module via SPP...", "RUNNING");
+                    sendSelfTestProgress(5, "Connecting Bluetooth GAIA Module via SPP...", "RUNNING");
                     gaiaResetConnectionState();
                     s_st6Phase = St6Phase::CONNECTING;
                     s_st6PhaseStartMs = millis();
@@ -1002,13 +1051,17 @@ void stateTick() {
                     if (fails < 4) {
                         char msg[96];
                         snprintf(msg, sizeof(msg), "Bluetooth GAIA connection attempt %d/4 failed, retrying...", fails);
-                        sendSelfTestProgress(6, msg, "RUNNING");
+                        sendSelfTestProgress(5, msg, "RUNNING");
                     }
                 }
 
                 // If 4 attempts failed or phase timed out (22s)
                 if (s_st6LastFailCount >= 4 || (millis() - s_st6PhaseStartMs >= 22000)) {
-                    sendSelfTestProgress(6, "Initial connection attempts failed. Power-cycling QCC module...", "WARN");
+                    if (powerIsRuntimeBypassActive()) {
+                        stateSelfTestFail(5, "GAIA connection timeout", "e-04");
+                        return;
+                    }
+                    sendSelfTestProgress(5, "Initial connection attempts failed. Power-cycling QCC module...", "WARN");
                     gaiaResetConnectionState();
                     powerHardCycleBt();
                     s_st6Phase = St6Phase::POWER_CYCLE_WAIT;
@@ -1019,7 +1072,7 @@ void stateTick() {
             else if (s_st6Phase == St6Phase::POWER_CYCLE_WAIT) {
                 stBtConnectAllowed = false;
                 if (!powerBtHardCycling()) {
-                    sendSelfTestProgress(6, "QCC power pin restored HIGH. Re-detecting QCC power detect pin (GPIO 5)...", "RUNNING");
+                    sendSelfTestProgress(5, "QCC power pin restored HIGH. Re-detecting QCC power detect pin (GPIO 5)...", "RUNNING");
                     s_st6Phase = St6Phase::POST_CYCLE_WAIT_READY;
                     s_st6PhaseStartMs = millis();
                 }
@@ -1027,22 +1080,22 @@ void stateTick() {
             else if (s_st6Phase == St6Phase::POST_CYCLE_WAIT_READY) {
                 stBtConnectAllowed = false;
                 if (powerHwReadBtReady()) {
-                    sendSelfTestProgress(6, "QCC5125 Power Detect Pin (GPIO 5) active [ PASS ]", "PASS");
-                    sendSelfTestProgress(6, "Waiting for QCC5125 Bluetooth stack to initialize...", "RUNNING");
+                    sendSelfTestProgress(5, "QCC5125 Power Detect Pin (GPIO 5) active [ PASS ]", "PASS");
+                    sendSelfTestProgress(5, "Waiting for QCC5125 Bluetooth stack to initialize...", "RUNNING");
                     s_st6Phase = St6Phase::POST_CYCLE_WAIT_BOOT;
                     s_st6PhaseStartMs = millis();
                 } else if (millis() - s_st6PhaseStartMs >= 5000) {
-                    sendSelfTestProgress(6, "QCC5125 Power Detect Pin (GPIO 5) failed to activate after power cycle", "FAIL");
+                    sendSelfTestProgress(5, "QCC5125 Power Detect Pin (GPIO 5) failed to activate after power cycle", "FAIL");
                     stRes.gaia_bt_ok = false;
                     stBtConnectAllowed = false;
-                    stateSelfTestFail(6, "QCC5125 Power Detect Pin (GPIO 5) inactive after power cycle", "e-04");
+                    stateSelfTestFail(5, "QCC5125 Power Detect Pin (GPIO 5) inactive after power cycle", "e-04");
                     return;
                 }
             }
             else if (s_st6Phase == St6Phase::POST_CYCLE_WAIT_BOOT) {
                 stBtConnectAllowed = false;
                 if (millis() - s_st6PhaseStartMs >= 2400) {
-                    sendSelfTestProgress(6, "Retrying Bluetooth GAIA connection after power cycle...", "RUNNING");
+                    sendSelfTestProgress(5, "Retrying Bluetooth GAIA connection after power cycle...", "RUNNING");
                     gaiaResetConnectionState();
                     s_st6LastFailCount = 0;
                     s_st6Phase = St6Phase::POST_CYCLE_CONNECTING;
@@ -1058,16 +1111,16 @@ void stateTick() {
                     if (fails < 4) {
                         char msg[96];
                         snprintf(msg, sizeof(msg), "Post-cycle GAIA connection attempt %d/4 failed, retrying...", fails);
-                        sendSelfTestProgress(6, msg, "RUNNING");
+                        sendSelfTestProgress(5, msg, "RUNNING");
                     }
                 }
 
                 // If all 4 post-cycle retries failed or phase timed out (22s)
                 if (s_st6LastFailCount >= 4 || (millis() - s_st6PhaseStartMs >= 22000)) {
-                    sendSelfTestProgress(6, "Bluetooth GAIA connection failed after power cycle and retries", "FAIL");
+                    sendSelfTestProgress(5, "Bluetooth GAIA connection failed after power cycle and retries", "FAIL");
                     stRes.gaia_bt_ok = false;
                     stBtConnectAllowed = false;
-                    stateSelfTestFail(6, "Bluetooth GAIA connection failed after power cycle and retries", "e-04");
+                    stateSelfTestFail(5, "Bluetooth GAIA connection failed after power cycle and retries", "e-04");
                     return;
                 }
             }

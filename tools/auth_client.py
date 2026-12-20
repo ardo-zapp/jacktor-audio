@@ -29,6 +29,8 @@ import sys
 import json
 import base64
 import hashlib
+import hmac
+import tempfile
 import getpass
 import urllib.request
 import urllib.parse
@@ -68,27 +70,32 @@ def _get_machine_key() -> bytes:
     return hashlib.sha256(raw).digest()
 
 
-def _encrypt_data(plaintext: str) -> str:
-    key = _get_machine_key()
-    data = plaintext.encode("utf-8")
-    # Stream XOR cipher with SHA-256 keystream expansion
-    keystream = hashlib.sha256(key + b":keystream").digest()
-    while len(keystream) < len(data):
-        keystream += hashlib.sha256(key + keystream).digest()
+def _credential_cipher(salt):
+    from cryptography.fernet import Fernet
+    key = hashlib.pbkdf2_hmac("sha256", _get_machine_key(), salt, 600_000, dklen=32)
+    return Fernet(base64.urlsafe_b64encode(key))
 
-    cipher_bytes = bytes([b ^ k for b, k in zip(data, keystream[:len(data)])])
-    sig = hashlib.sha256(cipher_bytes + key).digest()[:8]
-    return base64.b64encode(sig + cipher_bytes).decode("ascii")
+
+def _encrypt_data(plaintext: str) -> str:
+    salt = os.urandom(16)
+    token = _credential_cipher(salt).encrypt(plaintext.encode())
+    return "v3:" + base64.b64encode(salt + token).decode("ascii")
 
 
 def _decrypt_data(ciphertext: str) -> str:
     key = _get_machine_key()
-    raw = base64.b64decode(ciphertext.encode("ascii"))
+    if ciphertext.startswith("v3:"):
+        raw = base64.b64decode(ciphertext[3:], validate=True)
+        token = raw[16:]
+        if base64.urlsafe_b64encode(base64.b64decode(token, altchars=b"-_", validate=True)) != token:
+            raise ValueError("Invalid credential token")
+        return _credential_cipher(raw[:16]).decrypt(token).decode()
+    raw = base64.b64decode(ciphertext, validate=True)
     if len(raw) < 8:
         raise ValueError("Invalid ciphertext length")
     sig, cipher_bytes = raw[:8], raw[8:]
     expected_sig = hashlib.sha256(cipher_bytes + key).digest()[:8]
-    if sig != expected_sig:
+    if not hmac.compare_digest(sig, expected_sig):
         raise ValueError("Integrity check failed: credentials file modified or copied from another machine")
 
     keystream = hashlib.sha256(key + b":keystream").digest()
@@ -110,6 +117,7 @@ class JacktorApiClient:
         self.username = username
         self.password = password
         self.token = token
+        self._upload_id = os.urandom(16).hex()
         self.port = 80
         self.base_url = f"http://{self.host}:{self.port}/cgi-bin/jacktor-api" if self.host else None
 
@@ -120,7 +128,13 @@ class JacktorApiClient:
         try:
             content = CRED_FILE.read_text().strip()
             dec = _decrypt_data(content)
-            return json.loads(dec)
+            creds = json.loads(dec)
+            if not content.startswith("v3:"):
+                try:
+                    cls.save_credentials(creds)
+                except (ImportError, OSError):
+                    pass
+            return creds
         except Exception:
             return {}
 
@@ -129,8 +143,14 @@ class JacktorApiClient:
         CONFIG_DIR.mkdir(parents=True, exist_ok=True)
         txt = json.dumps(data)
         enc = _encrypt_data(txt)
-        CRED_FILE.write_text(enc)
-        CRED_FILE.chmod(0o600)
+        with tempfile.NamedTemporaryFile(dir=CONFIG_DIR, delete=False) as tmp:
+            path = Path(tmp.name)
+            try:
+                tmp.write(enc.encode("ascii"))
+                tmp.close()
+                path.replace(CRED_FILE)
+            finally:
+                path.unlink(missing_ok=True)
 
     @classmethod
     def authenticate(cls, host: str = None, interactive: bool = True) -> "JacktorApiClient":
@@ -247,7 +267,7 @@ class JacktorApiClient:
     def upload_firmware_file(self, filename: str, file_path: Path, progress_cb=None) -> dict:
         """Upload raw binary file to panel's /data/local/tmp/jacktor_upload/ directory."""
         size = file_path.stat().st_size
-        url = f"{self.base_url}?action=upload_file&filename={urllib.parse.quote(filename)}&token={urllib.parse.quote(self.token)}"
+        url = f"{self.base_url}?action=upload_file&transaction={self._upload_id}&filename={urllib.parse.quote(filename)}&token={urllib.parse.quote(self.token)}"
 
         with open(file_path, "rb") as f:
             data = f.read()
@@ -265,9 +285,10 @@ class JacktorApiClient:
 
     def flash_firmware(self, port: str = "/dev/ttyUSB0", baud: int = 921600, line_callback=None) -> bool:
         """Trigger flashing on panel and yield output line-by-line in real-time."""
-        url = f"{self.base_url}?action=flash_firmware&port={urllib.parse.quote(port)}&baud={baud}&token={urllib.parse.quote(self.token)}"
+        url = f"{self.base_url}?action=flash_firmware&transaction={self._upload_id}&port={urllib.parse.quote(port)}&baud={baud}&token={urllib.parse.quote(self.token)}"
         req = urllib.request.Request(url, headers={"X-Jacktor-Token": self.token})
 
+        self._upload_id = os.urandom(16).hex()
         success = False
         with urllib.request.urlopen(req, timeout=120.0) as resp:
             for line_bytes in resp:

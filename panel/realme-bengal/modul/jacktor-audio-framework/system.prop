@@ -118,3 +118,6 @@ persist.sys.usb.config=adb
 ro.config.low_battery_shutdown=0
 ro.config.hw_power_saving=false
 ro.config.hw_power_saving_on=false
+
+# Preserve network availability while the display sleeps.
+persist.jacktor.net_keepalive=1

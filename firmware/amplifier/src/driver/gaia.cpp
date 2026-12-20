@@ -1,3 +1,4 @@
+#include "status_lock.h"
 #include "gaia.h"
 #include "comms.h"
 #include "comms_internal.h"
@@ -36,6 +37,10 @@ enum GaiaConnState {
 
 static GaiaConnState s_connState = GAIA_CONN_IDLE;
 static uint32_t s_sppHandle = 0;
+// Bluedroid does not tag discovery/open callbacks. Keep one outstanding
+// request of each kind until its completion consumes the original ticket.
+static uint32_t generation = 1, opening, discovering, connectedGeneration;
+
 static bool s_isConnected = false;
 static uint32_t s_scanStartMs = 0;
 static uint32_t s_lastScanStartMs = 0;
@@ -55,6 +60,7 @@ static char s_activeCodecStr[32] = "None";
 static char s_targetMacStr[20] = "53:4A:52:FE:00:AF";
 
 static inline uint32_t gaiaMillis() {
+    StatusGuard guard(gaiaMutex);
     return (uint32_t)(esp_timer_get_time() / 1000ULL);
 }
 
@@ -164,6 +170,7 @@ constexpr uint8_t kMaxAttemptsPerCycle = 6;
 constexpr uint8_t kMaxPowerCycles = 3;
 
 static void handleConnectionFailure() {
+    ++generation;
     uint32_t now = gaiaMillis();
     s_isConnected = false;
     s_sppHandle = 0;
@@ -177,7 +184,7 @@ static void handleConnectionFailure() {
              s_connFailures, kMaxAttemptsPerCycle, s_powerCyclesCount + 1, kMaxPowerCycles);
     commsLog("warn", errBuf);
 
-    if (stateSelfTestIsBtStepActive()) {
+    if (stateSelfTestIsBtStepActive() || powerIsRuntimeBypassActive()) {
         s_connState = GAIA_CONN_IDLE;
         return;
     }
@@ -252,6 +259,7 @@ static bool checkDiscoveredDevice(esp_bt_gap_cb_param_t::disc_res_param *res) {
 }
 
 static void espGapCb(esp_bt_gap_cb_event_t event, esp_bt_gap_cb_param_t *param) {
+    StatusGuard guard(gaiaMutex);
     switch (event) {
         case ESP_BT_GAP_DISC_RES_EVT:
             if (s_connState == GAIA_CONN_SCANNING && !s_targetFound && checkDiscoveredDevice(&param->disc_res)) {
@@ -948,11 +956,14 @@ static void handleIncomingGaiaPacket(const uint8_t* buffer, size_t length) {
 }
 
 static void espSppCb(esp_spp_cb_event_t event, esp_spp_cb_param_t *param) {
+    StatusGuard guard(gaiaMutex);
     switch (event) {
         case ESP_SPP_INIT_EVT:
             esp_bt_gap_set_scan_mode(ESP_BT_CONNECTABLE, ESP_BT_NON_DISCOVERABLE);
             break;
         case ESP_SPP_DISCOVERY_COMP_EVT:
+            if (discovering != generation || !powerHwReadBtReady()) { discovering = 0; break; }
+            discovering = 0;
             if (s_connState == GAIA_CONN_SDP_DISCOVERY) {
                 if (param->disc_comp.status == ESP_SPP_SUCCESS) {
                     uint8_t scn = (param->disc_comp.scn_num > 0 && param->disc_comp.scn[0] > 0)
@@ -985,6 +996,13 @@ static void espSppCb(esp_spp_cb_event_t event, esp_spp_cb_param_t *param) {
             }
             break;
         case ESP_SPP_OPEN_EVT:
+            if (opening != generation || s_connState != GAIA_CONN_CONNECTING || !powerHwReadBtReady()) {
+                opening = 0;
+                if (param->open.status == ESP_SPP_SUCCESS) esp_spp_disconnect(param->open.handle);
+                break;
+            }
+            opening = 0;
+            connectedGeneration = generation;
             if (param->open.status == ESP_SPP_SUCCESS) {
                 s_sppHandle = param->open.handle;
                 s_isConnected = true;
@@ -1005,6 +1023,7 @@ static void espSppCb(esp_spp_cb_event_t event, esp_spp_cb_param_t *param) {
                 gaiaSendCommand(CMD_SET_TWS_AUDIO_ROUTING, chPayload, 2);
                 gaiaSendCommand(CMD_GET_VOLUME);
                 gaiaSendCommand(CMD_GET_CURRENT_BATTERY_LEVEL);
+                // One automatic RSSI query per accepted SPP session.
                 gaiaSendCommand(CMD_GET_CURRENT_RSSI);
                 gaiaSendCommand(CMD_GET_CODEC);
             } else {
@@ -1017,6 +1036,7 @@ static void espSppCb(esp_spp_cb_event_t event, esp_spp_cb_param_t *param) {
             }
             break;
         case ESP_SPP_CLOSE_EVT:
+            if (connectedGeneration != generation || !s_sppHandle || param->close.handle != s_sppHandle) break;
             s_isConnected = false;
             s_sppHandle = 0;
             s_connectedSinceMs = 0;
@@ -1038,6 +1058,7 @@ static void espSppCb(esp_spp_cb_event_t event, esp_spp_cb_param_t *param) {
             }
             break;
         case ESP_SPP_DATA_IND_EVT:
+            if (connectedGeneration != generation || !s_sppHandle || param->data_ind.handle != s_sppHandle) break;
             if (param->data_ind.len > 0) {
                 handleIncomingGaiaPacket(param->data_ind.data, param->data_ind.len);
             }
@@ -1048,21 +1069,26 @@ static void espSppCb(esp_spp_cb_event_t event, esp_spp_cb_param_t *param) {
 }
 
 void gaiaSendCommand(uint16_t commandId, const uint8_t* payload, uint8_t payloadLen) {
+    StatusGuard guard(gaiaMutex);
     if (!s_isConnected || s_sppHandle == 0) {
         debugSerial.println("ERR: GAIA command failed - Bluetooth SPP not connected");
         commsLog("error", "GAIA command rejected: Bluetooth SPP not connected");
         return;
     }
 
-    uint8_t txBuffer[260];
+    uint8_t txBuffer[264];
     size_t packetSize = buildGaiaFrame(commandId, payload, payloadLen, txBuffer);
-    esp_spp_write(s_sppHandle, packetSize, txBuffer);
+    if (!powerHwReadBtReady() || esp_spp_write(s_sppHandle, packetSize, txBuffer) != ESP_OK) {
+        commsLog("warn", "GAIA SPP write rejected");
+        return;
+    }
     char logBuf[64];
     snprintf(logBuf, sizeof(logBuf), "GAIA TX: 0x%04X", commandId);
     commsLog("info", logBuf);
 }
 
 void gaiaSendAvrcpControl(AvrcpOpCode opCode) {
+    StatusGuard guard(gaiaMutex);
     uint8_t avrcpPayload[1] = { static_cast<uint8_t>(opCode) };
     gaiaSendCommand(CMD_AV_REMOTE_CONTROL, avrcpPayload, 1);
 }
@@ -1097,6 +1123,7 @@ static void setBluetoothPSKey(uint16_t key, const std::string &str) {
 }
 
 void gaiaInit() {
+    StatusGuard guard(gaiaMutex);
     (void)targetName;
     esp_log_level_set("BT_HCI", ESP_LOG_ERROR);
     esp_log_level_set("BT_RFCOMM", ESP_LOG_ERROR);
@@ -1135,14 +1162,17 @@ void gaiaInit() {
 }
 
 bool gaiaIsConnected() {
-    return s_isConnected && s_sppHandle != 0;
+    StatusGuard guard(gaiaMutex);
+    return powerHwReadBtReady() && s_isConnected && s_sppHandle != 0;
 }
 
 int8_t gaiaGetLastRssi() {
+    StatusGuard guard(gaiaMutex);
     return s_lastRssi;
 }
 
 const char* gaiaGetConnStateStr() {
+    StatusGuard guard(gaiaMutex);
     switch (s_connState) {
         case GAIA_CONN_CONNECTED: return "connected";
         case GAIA_CONN_CONNECTING: return "connecting";
@@ -1154,10 +1184,12 @@ const char* gaiaGetConnStateStr() {
 }
 
 const char* gaiaGetCodecStr() {
+    StatusGuard guard(gaiaMutex);
     return s_activeCodecStr;
 }
 
 bool gaiaIsLowPowerMode() {
+    StatusGuard guard(gaiaMutex);
     return s_lowPowerModeActive;
 }
 
@@ -1176,8 +1208,9 @@ static const char* pwrLevelToDbm(esp_power_level_t lvl) {
 }
 
 const char* gaiaGetTxPowerStr() {
+    StatusGuard guard(gaiaMutex);
     // Pada mode standby (power off) atau saat Bluetooth controller disabled, tidak ada data emisi RF
-    if (!powerIsOn() || esp_bt_controller_get_status() != ESP_BT_CONTROLLER_STATUS_ENABLED) {
+    if (!powerGetBtPowerOnMs() || esp_bt_controller_get_status() != ESP_BT_CONTROLLER_STATUS_ENABLED) {
         return "--";
     }
 
@@ -1212,6 +1245,7 @@ const char* gaiaGetTxPowerStr() {
 }
 
 const char* gaiaGetTargetMac() {
+    StatusGuard guard(gaiaMutex);
     snprintf(s_targetMacStr, sizeof(s_targetMacStr), "%02X:%02X:%02X:%02X:%02X:%02X",
              targetAddress[0], targetAddress[1], targetAddress[2],
              targetAddress[3], targetAddress[4], targetAddress[5]);
@@ -1221,6 +1255,8 @@ const char* gaiaGetTargetMac() {
 static bool s_initLogged = false;
 
 void gaiaDisconnect() {
+    StatusGuard guard(gaiaMutex);
+    ++generation;
     if (s_connState == GAIA_CONN_SCANNING) {
         esp_bt_gap_cancel_discovery();
     }
@@ -1246,6 +1282,8 @@ void gaiaDisconnect() {
 }
 
 void gaiaResetConnectionState() {
+    StatusGuard guard(gaiaMutex);
+    ++generation;
     if (s_connState == GAIA_CONN_SCANNING) {
         esp_bt_gap_cancel_discovery();
     }
@@ -1270,11 +1308,21 @@ void gaiaResetConnectionState() {
 }
 
 uint8_t gaiaGetFailureCount() {
+    StatusGuard guard(gaiaMutex);
     return s_connFailures;
 }
 
+static bool startDiscovery() {
+    if (discovering) return false;
+    discovering = generation;
+    if (esp_spp_start_discovery(targetAddress) == ESP_OK) return true;
+    discovering = 0;
+    return false;
+}
+
 void gaiaTick(uint32_t now) {
-    if (!powerIsOn() || !powerBtEnabled() || powerBtFailedPerm()) {
+    StatusGuard guard(gaiaMutex);
+    if (!powerHwReadBtReady() || !powerGetBtPowerOnMs() || !powerBtEnabled()) {
         if (s_isConnected || s_connState != GAIA_CONN_IDLE) {
             gaiaDisconnect();
         }
@@ -1299,27 +1347,10 @@ void gaiaTick(uint32_t now) {
             s_lowPowerModeActive = true;
             commsLog("info", "Bluetooth link stable — TX power lowered (-12..-6 dBm) for clean amplifier audio.");
         }
-        static uint32_t s_lastPeriodicRssiMs = 0;
-        if (now - s_lastPeriodicRssiMs >= 5000) {
-            s_lastPeriodicRssiMs = now;
-            gaiaSendCommand(CMD_GET_CURRENT_RSSI);
-        }
         return;
     }
 
     if (powerBtHardCycling()) {
-        return;
-    }
-
-    // Never attempt or continue any Bluetooth connection if QCC5125 Power Detect (GPIO 5) is LOW/off
-    if (!powerHwReadBtReady()) {
-        if (s_connState == GAIA_CONN_SCANNING) {
-            esp_bt_gap_cancel_discovery();
-        }
-        if (s_connState != GAIA_CONN_IDLE) {
-            commsLog("warn", "QCC5125 Power Detect (GPIO 5) LOW — aborting Bluetooth connection attempt.");
-            s_connState = GAIA_CONN_IDLE;
-        }
         return;
     }
 
@@ -1360,7 +1391,7 @@ void gaiaTick(uint32_t now) {
                     s_targetFound = true;
                     s_connState = GAIA_CONN_SDP_DISCOVERY;
                     commsLog("info", "QCC5125 ready, launching direct SPP SDP discovery...");
-                    if (esp_spp_start_discovery(targetAddress) != ESP_OK) {
+                    if (!startDiscovery()) {
                         s_triedDirectFallback = true;
                         s_connectWaitMs = 250;
                         s_connState = GAIA_CONN_WAIT_CONNECT;
@@ -1412,7 +1443,7 @@ void gaiaTick(uint32_t now) {
             s_stateTimerMs = now;
             s_connState = GAIA_CONN_SDP_DISCOVERY;
             commsLog("info", "Starting SPP SDP Discovery...");
-            if (esp_spp_start_discovery(targetAddress) != ESP_OK) {
+            if (!startDiscovery()) {
                 s_triedDirectFallback = true;
                 s_connectWaitMs = 250;
                 s_connState = GAIA_CONN_WAIT_CONNECT;
@@ -1428,7 +1459,10 @@ void gaiaTick(uint32_t now) {
             char connMsg[80];
             snprintf(connMsg, sizeof(connMsg), "Initiating SPP RFCOMM connection on SCN %d...", s_cachedScn);
             commsLog("info", connMsg);
+            if (opening) { handleConnectionFailure(); return; }
+            opening = generation;
             if (esp_spp_connect(ESP_SPP_SEC_NONE, ESP_SPP_ROLE_MASTER, s_cachedScn, targetAddress) != ESP_OK) {
+                opening = 0;
                 handleConnectionFailure();
             }
         }
@@ -1501,6 +1535,7 @@ static std::vector<std::string> tokenizeCommand(std::string cmd) {
 }
 
 void gaiaProcessConsoleCommand(std::string command) {
+    StatusGuard guard(gaiaMutex);
     std::vector<std::string> args = tokenizeCommand(command);
     if (args.empty()) return;
 

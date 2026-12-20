@@ -1,3 +1,4 @@
+#include "status_lock.h"
 #include "sensors.h"
 #include "config.h"
 #include "analyzer.h"
@@ -82,8 +83,10 @@ static inline float adcToRealVolt(float vAdc, float r1, float r2) {
 
 static constexpr uint32_t TEMP_PERIOD_MS = 1000;
 static constexpr uint32_t TEMP_CONVERSION_MS = 800;
-static constexpr uint32_t TEMP_SAMPLE_TTL_MS = 2500;
+static constexpr uint32_t TEMP_SAMPLE_TTL_MS = 6000;
+static constexpr uint8_t TEMP_MAX_CONSECUTIVE_FAILS = 4;
 static constexpr uint32_t VOLTAGE_SAMPLE_TTL_MS = 500;
+static uint8_t s_tempFailCount[TEMP_ROLE_COUNT] = {};
 static constexpr uint8_t DS18B20_CONVERT_TEMP = 0x44;
 static VoltageSample s_voltages[4] = {
     {NAN, 0, VoltageSampleStatus::Busy}, {NAN, 0, VoltageSampleStatus::Busy},
@@ -151,38 +154,41 @@ static bool ads1115Init() {
 
     if (ads111x_set_gain(&ads_dev, ADS111X_GAIN_6V144) != ESP_OK) return false;
     if (ads111x_set_mode(&ads_dev, ADS111X_MODE_SINGLE_SHOT) != ESP_OK) return false;
-    if (ads111x_set_data_rate(&ads_dev, ADS111X_DATA_RATE_860) != ESP_OK) return false;
+    if (ads111x_set_data_rate(&ads_dev, ADS111X_DATA_RATE_128) != ESP_OK) return false;
 
     ads_ready = true;
     return true;
 }
 
 static VoltageSample ads1115ReadVolts(uint8_t channel) {
+  const uint32_t ts = sensorMillis();
   bool busy = false;
   if (ads111x_is_busy(&ads_dev, &busy) != ESP_OK) {
-    return {NAN, sensorMillis(), VoltageSampleStatus::I2cError};
+    return {NAN, ts, VoltageSampleStatus::I2cError};
   }
-  if (busy) return {NAN, sensorMillis(), VoltageSampleStatus::Busy};
+  if (busy) return {NAN, ts, VoltageSampleStatus::Busy};
 
   int16_t raw = 0;
   if (ads111x_get_value(&ads_dev, &raw) != ESP_OK) {
-    return {NAN, sensorMillis(), VoltageSampleStatus::I2cError};
+    return {NAN, ts, VoltageSampleStatus::I2cError};
   }
 
-  const float adcVolts = (raw > 0 ? raw : 0) * 0.0001875f;
+  // ADS111X_GAIN_6V144: FSR = +/-6.144V, 16-bit signed => 6.144f / 32768.0f = 0.0001875f V/LSB
+  constexpr float kLsbVolts = 6.144f / 32768.0f;
+  const float adcVolts = (raw > 0 ? raw : 0) * kLsbVolts;
   float volts = adcVolts;
   if (channel == ADS_CHANNEL_SMPS) {
-    volts = adcToRealVolt(adcVolts, R1_OHMS, R2_OHMS);
+    volts = adcToRealVolt(adcVolts, R1_OHMS, R2_OHMS) * SMPS_VOLT_CAL_SCALE;
   } else if (channel == ADS_CHANNEL_STBY) {
     volts = adcToRealVolt(adcVolts, R1_STBY_OHMS, R2_STBY_OHMS) + stateStbyOffset();
     if (volts < 0.0f) volts = 0.0f;
   } else if (channel == ADS_CHANNEL_ESP32) {
     volts = adcToRealVolt(adcVolts, R1_ESP32_OHMS, R2_ESP32_OHMS);
   }
-  return {volts, sensorMillis(), VoltageSampleStatus::Valid};
+  return {volts, ts, VoltageSampleStatus::Valid};
 }
 
-static void ads1115Tick(uint32_t now) {
+static void ads1115Tick(uint32_t /*now*/) {
   static constexpr ads111x_mux_t muxes[] = {
       ADS111X_MUX_0_GND, ADS111X_MUX_1_GND, ADS111X_MUX_2_GND, ADS111X_MUX_3_GND,
   };
@@ -191,22 +197,26 @@ static void ads1115Tick(uint32_t now) {
   static bool converting = false;
   static uint32_t startedAtMs = 0;
   static uint32_t lastRecoveryMs = 0;
+  const uint32_t now = sensorMillis();
   if (!ads_ready) {
     if (now - lastRecoveryMs < 2000) return;
     lastRecoveryMs = now;
     if (!ads1115Init()) return;
     failures = 0;
+    converting = false;
   }
 
   VoltageSample sample{NAN, now, VoltageSampleStatus::I2cError};
   if (converting) {
-    if (now - startedAtMs < 2) return;
+    // 128 SPS conversion takes ~7.8 ms; wait at least 10 ms before polling busy flag.
+    if (now - startedAtMs < 10) return;
     sample = ads1115ReadVolts(channel);
-    if (sample.status == VoltageSampleStatus::Busy && now - startedAtMs < 15) return;
+    if (sample.status == VoltageSampleStatus::Busy && now - startedAtMs < 35) return;
   } else {
     if (now - startedAtMs < 50) return;
     startedAtMs = now;
-    if (ads111x_set_input_mux(&ads_dev, muxes[channel]) == ESP_OK &&
+    if (ads111x_set_gain(&ads_dev, ADS111X_GAIN_6V144) == ESP_OK &&
+        ads111x_set_input_mux(&ads_dev, muxes[channel]) == ESP_OK &&
         ads111x_start_conversion(&ads_dev) == ESP_OK) {
       startedAtMs = sensorMillis();
       converting = true;
@@ -351,6 +361,7 @@ static void sensorsBindDevices(TempAssignments assignments, bool assignDefault =
       s_tempSlots[r].handle = NULL;
     }
     s_tempSlots[r].rom = assignments.roms[r];
+    s_tempFailCount[r] = 0;
     publishTemperature(r, NAN, 0);
   }
 
@@ -425,7 +436,7 @@ static size_t sensorsScan1WireBus(TempSensorDeviceInfo* outList, size_t maxCount
 
 bool sensorsAssignTempRom(TempSensorRole role, uint64_t rom) {
   if ((int)role < 0 || (int)role >= TEMP_ROLE_COUNT) return false;
-  stateSetTempRom((uint8_t)role, rom);
+  if (stateSetTempRom(role, rom) != ESP_OK) return false;
   if (s_tempWorkerReady) {
     const auto assignments = tempAssignments();
     xQueueOverwrite(s_tempRebindQueue, &assignments);
@@ -436,10 +447,7 @@ bool sensorsAssignTempRom(TempSensorRole role, uint64_t rom) {
 bool sensorsSwapTempRoles(TempSensorRole roleA, TempSensorRole roleB) {
   if ((int)roleA < 0 || (int)roleA >= TEMP_ROLE_COUNT) return false;
   if ((int)roleB < 0 || (int)roleB >= TEMP_ROLE_COUNT) return false;
-  uint64_t romA = stateGetTempRom((uint8_t)roleA);
-  uint64_t romB = stateGetTempRom((uint8_t)roleB);
-  stateSetTempRom((uint8_t)roleA, romB);
-  stateSetTempRom((uint8_t)roleB, romA);
+  if (stateSetTempRom(roleA, 0, roleB) != ESP_OK) return false;
   if (s_tempWorkerReady) {
     const auto assignments = tempAssignments();
     xQueueOverwrite(s_tempRebindQueue, &assignments);
@@ -535,8 +543,13 @@ void sensorsInit() {
   s_lastSqwTickMs = sensorMillis();
 }
 
-static bool temperatureValid(float value) {
-  return value != 85.0f && value >= -55.0f && value <= 125.0f;
+static bool temperatureValid(float value, float prevValue) {
+  if (std::isnan(value) || value <= -55.0f || value >= 125.0f) return false;
+  // Reject DS18B20 85.0C power-on reset sentinel unless previous reading was near 80..90C
+  if (std::fabs(value - 85.0f) < 0.05f && (std::isnan(prevValue) || prevValue < 80.0f || prevValue > 90.0f)) {
+    return false;
+  }
+  return true;
 }
 
 static float temperatureForRole(TempSensorRole role) {
@@ -568,10 +581,12 @@ static void temperatureTick(uint32_t now) {
     const uint8_t role = s_tempReadRole++;
     const auto& slot = s_tempSlots[role];
     float sample = NAN;
+    const float prevSample = readTemperature(role).celsius;
     if (slot.handle && ds18b20_get_temperature(slot.handle, &sample) == ESP_OK &&
-        temperatureValid(sample)) {
+        temperatureValid(sample, prevSample)) {
+      s_tempFailCount[role] = 0;
       publishTemperature(role, sample, sensorMillis());
-    } else {
+    } else if (!slot.handle || ++s_tempFailCount[role] >= TEMP_MAX_CONSECUTIVE_FAILS) {
       publishTemperature(role, NAN, 0);
     }
     return;
@@ -585,7 +600,11 @@ static void temperatureTick(uint32_t now) {
     s_tempStartedAtMs = sensorMillis();
     s_tempConverting = true;
   } else {
-    for (int role = 0; role < TEMP_ROLE_COUNT; ++role) publishTemperature(role, NAN, 0);
+    for (int role = 0; role < TEMP_ROLE_COUNT; ++role) {
+      if (!s_tempSlots[role].handle || ++s_tempFailCount[role] >= TEMP_MAX_CONSECUTIVE_FAILS) {
+        publishTemperature(role, NAN, 0);
+      }
+    }
   }
 }
 
@@ -797,6 +816,7 @@ bool sensorsGetColonState() {
 
 void analyzerGetBytes(uint8_t outBands[], size_t nBands) {
   if (!outBands || nBands == 0) return;
+  StatusGuard guard(analyzerMutex);
   const uint8_t *bands = analyzerGetBands();
   uint8_t len = analyzerGetBandsLen();
   size_t copy = nBands < static_cast<size_t>(len) ? nBands : static_cast<size_t>(len);

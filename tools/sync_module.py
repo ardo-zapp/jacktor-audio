@@ -14,6 +14,8 @@ import os
 import sys
 import time
 import hashlib
+import shutil
+import shlex
 import subprocess
 from pathlib import Path
 
@@ -33,7 +35,7 @@ REMOTE_TMP_BUSYBOX = "/data/local/tmp/busybox_sync"
 
 # Android App APK sync configuration (as system app in module)
 LOCAL_APK_SOURCE_DIR = PROJECT_ROOT / "panel" / "app" / "androidApp" / "build" / "outputs" / "apk"  # Build output
-LOCAL_APK_PATTERN = "*/*.apk"  # Pattern to find APK (debug/release subdirs)
+LOCAL_APK_PATTERN = "*.apk"  # Pattern to find APK (debug/release subdirs)
 MODULE_APK_DIR = MODULE_DIR / "system" / "priv-app" / "JacktorAudio"  # Module target dir
 MODULE_APK_NAME = "JacktorAudio.apk"  # Standardized name in module
 APP_PACKAGE_NAME = "com.jacktor.audiopanel"  # Package name for pm commands
@@ -71,8 +73,7 @@ def fix_busybox_symlinks(session: SshSession, force: bool = False) -> bool:
     check_busybox = session.run_cmd(f"ls -l {REMOTE_MODULE_BIN}/busybox 2>/dev/null", check=False)
     if check_busybox.returncode != 0 or not (check_busybox.stdout or "").strip():
         print(f"[WARNING] BusyBox binary tidak ditemukan di {REMOTE_MODULE_BIN}/busybox.")
-        print("[INFO] Melewati perbaikan symlink BusyBox.")
-        return True
+        return False
 
     if not force:
         # Check existing symlink count in one fast command
@@ -100,13 +101,15 @@ def fix_busybox_symlinks(session: SshSession, force: bool = False) -> bool:
         f"count=0; "
         f"for applet in $(./busybox --list 2>/dev/null); do "
         f"  if [ ! \"$(echo \"$sysbin\" | ./busybox grep -xF \"$applet\")\" ]; then "
-        f"    ./busybox ln -sf busybox \"$applet\"; "
+        f"    ./busybox ln -sf busybox \"$applet\" || exit 1; "
         f"    count=$((count + 1)); "
         f"  fi; "
         f"done; "
         f"echo \"SUCCESS:$count\""
     )
     res = session.run_cmd(symlink_script, check=False)
+    if res.returncode != 0 or "SUCCESS:" not in (res.stdout or ""):
+        return False
     stdout = (res.stdout or "").strip()
 
     count = "0"
@@ -167,7 +170,7 @@ def sync_busybox_standalone(session: SshSession, force: bool = False) -> bool:
         f"count=0; "
         f"for applet in $(./busybox --list 2>/dev/null); do "
         f"  if [ ! \"$(echo \"$sysbin\" | ./busybox grep -xF \"$applet\")\" ]; then "
-        f"    ./busybox ln -sf busybox \"$applet\"; "
+        f"    ./busybox ln -sf busybox \"$applet\" || exit 1; "
         f"    count=$((count + 1)); "
         f"  fi; "
         f"done; "
@@ -175,6 +178,9 @@ def sync_busybox_standalone(session: SshSession, force: bool = False) -> bool:
     )
     res = session.run_cmd(symlink_script)
     stdout = (res.stdout or "").strip()
+    if res.returncode != 0 or "SUCCESS:" not in stdout:
+        print("[ERROR] BusyBox symlink refresh failed.")
+        return False
 
     count = "unknown"
     for line in stdout.splitlines():
@@ -194,11 +200,11 @@ def fix_openssh_symlinks(session: SshSession) -> bool:
     """
     links_str = " ".join(OPENSSH_SYMLINKS)
     script = (
-        f"[ -x {OPENSSH_WRAPPER_TARGET} ] || exit 0; "
+        f"[ -x {OPENSSH_WRAPPER_TARGET} ] || exit 1; "
         f"fixed=0; "
         f"for l in {links_str}; do "
         f"  if [ \"$(readlink {REMOTE_MODULE_BIN}/$l 2>/dev/null)\" != \"{OPENSSH_WRAPPER_TARGET}\" ]; then "
-        f"    rm -f {REMOTE_MODULE_BIN}/$l && ln -sf {OPENSSH_WRAPPER_TARGET} {REMOTE_MODULE_BIN}/$l; "
+        f"    rm -f {REMOTE_MODULE_BIN}/$l && ln -sf {OPENSSH_WRAPPER_TARGET} {REMOTE_MODULE_BIN}/$l || exit 1; "
         f"    fixed=$((fixed + 1)); "
         f"  fi; "
         f"done; "
@@ -206,6 +212,8 @@ def fix_openssh_symlinks(session: SshSession) -> bool:
     )
     res = session.run_cmd(script, check=False)
     out = (res.stdout or "").strip()
+    if res.returncode != 0 or "FIXED:" not in out:
+        return False
     fixed = 0
     for line in out.splitlines():
         if line.startswith("FIXED:"):
@@ -274,7 +282,7 @@ def copy_apk_to_module() -> bool:
     Returns True if APK was copied (changed), False if no APK or no change.
     """
     # Find local APK in build output
-    apk_files = list(LOCAL_APK_SOURCE_DIR.rglob(LOCAL_APK_PATTERN))
+    apk_files = [p for p in LOCAL_APK_SOURCE_DIR.rglob(LOCAL_APK_PATTERN) if "unsigned" not in p.name and p.is_file()]
     if not apk_files:
         print(f"[INFO] Tidak ada APK ditemukan di {LOCAL_APK_SOURCE_DIR} (pattern: {LOCAL_APK_PATTERN})")
         return False
@@ -295,7 +303,6 @@ def copy_apk_to_module() -> bool:
             return False
 
     # Copy APK to module
-    import shutil
     shutil.copy2(local_apk, module_apk_path)
     print(f"[+] APK dicopy ke modul: {module_apk_path} ({local_apk.stat().st_size} bytes, MD5: {local_md5})")
     return True
@@ -350,7 +357,7 @@ def install_system_app_on_device(session: SshSession) -> bool:
     stderr = (res.stderr or "").strip()
     output = f"{stdout} {stderr}".strip()
 
-    if res.returncode == 0 or "Success" in output or "success" in output.lower():
+    if res.returncode == 0 and "Success" in output:
         print(f"[+] System app berhasil diinstall/update: {APP_PACKAGE_NAME}")
 
         # Grant runtime permissions
@@ -475,11 +482,15 @@ def sync_module_to_android(panel_ip: str = None, interactive: bool = True, force
 
         print(f"[*] Memeriksa perbedaan modul dengan Panel Android ({panel_ip})...")
 
-        # Test if remote has rsync
-        has_remote_rsync = False
-        r_check = session.run_cmd("which rsync 2>/dev/null || [ -x /data/adb/ap/bin/rsync ] && echo YES", check=False)
-        if "YES" in (r_check.stdout or ""):
-            has_remote_rsync = True
+        changed_files = []
+        config_payload = ("audio-deviceidle.xml", "jitter-reducer-functions.shlib", "httpd.conf")
+        r_check = session.run_cmd(
+            "if command -v rsync >/dev/null 2>&1; then echo rsync; "
+            "elif [ -x /data/adb/ap/bin/rsync ]; then echo /data/adb/ap/bin/rsync; fi",
+            check=False,
+        )
+        rsync_path = (r_check.stdout or "").strip()
+        has_remote_rsync = bool(shutil.which("rsync")) and rsync_path in {"rsync", "/data/adb/ap/bin/rsync"}
 
         ssh_opts = " ".join([
             f"-p {session.port}",
@@ -489,7 +500,6 @@ def sync_module_to_android(panel_ip: str = None, interactive: bool = True, force
         ])
 
         if has_remote_rsync:
-            rsync_path = "/data/adb/ap/bin/rsync" if "[ -x /data/adb/ap/bin/rsync ]" else "rsync"
             rsync_cmd = [
                 "rsync",
                 "-avzc",
@@ -505,21 +515,9 @@ def sync_module_to_android(panel_ip: str = None, interactive: bool = True, force
                 "--exclude=*.bak",
                 "--exclude=*~",
                 # Protect live runtime settings on the panel from being overwritten
-                "--exclude=config/session_token",
-                "--exclude=config/auth.conf",
-                "--exclude=config/audio_gain.conf",
-                "--exclude=config/resampler_mode*",
-                "--exclude=config/fixed_sample_rate*",
-                "--exclude=config/fixed_quality*",
-                "--exclude=config/notification_split",
-                "--exclude=config/battery_bypass",
-                "--exclude=config/stay_on_mode",
-                "--exclude=config/cpu_profile",
-                "--exclude=config/audio_output_target",
-                "--exclude=config/current_track",
-                "--exclude=config/current_cover_ts",
-                "--exclude=config/swap_size_mb",
-                "--exclude=config/usb_mode_state",
+                *(f"--include=/config/{name}" for name in config_payload),
+                "--exclude=/config/*",
+                *(["--exclude=/system/priv-app/JacktorAudio/"] if skip_app else []),
                 "--exclude=webroot/cover.jpg",
                 "--exclude=webroot/cgi-bin/api.sh",
                 "--exclude=webroot/cgi-bin/api",
@@ -562,7 +560,10 @@ def sync_module_to_android(panel_ip: str = None, interactive: bool = True, force
             if not changed_files:
                 print(f"[INFO] Semua file modul di Android ({panel_ip}) sudah identik (checksum cocok).")
                 print("[INFO] Tidak ada file yang perlu di-push. Memeriksa symlink...")
-                fix_all_module_symlinks(session, busybox_changed=False, force=force)
+                if not fix_all_module_symlinks(session, busybox_changed=False, force=force):
+                    return False
+                if not skip_app and (MODULE_APK_DIR / MODULE_APK_NAME).is_file():
+                    return install_system_app_on_device(session)
                 print(f"[OK] Modul sudah mutakhir dan identik. Sinkronisasi selesai tanpa transfer data.")
                 return True
 
@@ -581,7 +582,8 @@ def sync_module_to_android(panel_ip: str = None, interactive: bool = True, force
                 r_md5 = session.run_cmd(f"md5sum {REMOTE_MODULE_BIN}/busybox 2>/dev/null", check=False)
                 rem_md5 = ((r_md5.stdout or "").strip().split() or [""])[0].lower()
                 if rem_md5 != loc_md5.lower() or force:
-                    sync_busybox_standalone(session, force=True)
+                    if not sync_busybox_standalone(session, force=True):
+                        return False
                     busybox_changed = True
 
             # SCP key directory files
@@ -590,10 +592,20 @@ def sync_module_to_android(panel_ip: str = None, interactive: bool = True, force
                     full_p = Path(rel_root) / fn
                     rel_p = full_p.relative_to(MODULE_DIR)
                     rel_str = str(rel_p)
-                    if any(rel_str.startswith(ex) for ex in [".git", "META-INF", "config/", "webroot/cover.jpg", "webroot/cgi-bin/api.sh", "webroot/cgi-bin/api", "system/bin/busybox"]):
+                    if full_p.is_symlink() or (skip_app and rel_str.startswith("system/priv-app/JacktorAudio/")):
+                        continue
+                    if rel_str.startswith("config/") and rel_str[7:] not in config_payload:
+                        continue
+                    if any(rel_str.startswith(ex) for ex in [".git", "META-INF", "webroot/cover.jpg", "webroot/cgi-bin/api.sh", "webroot/cgi-bin/api", "system/bin/busybox"]):
                         continue
                     rem_target = f"{REMOTE_MODDIR}/{rel_str}"
-                    session.run_cmd(f"mkdir -p $(dirname {rem_target}) 2>/dev/null", check=False)
+                    if not force:
+                        result = session.run_cmd(f"md5sum {shlex.quote(rem_target)} 2>/dev/null", check=False)
+                        digest = ((result.stdout or "").split() or [""])[0]
+                        if digest and digest == get_file_md5(full_p):
+                            continue
+                    session.run_cmd(f"mkdir -p {shlex.quote(str(Path(rem_target).parent))}")
+                    changed_files.append(rel_str)
                     session.scp_push(str(full_p), rem_target)
             webroot_changed = True
 
@@ -610,13 +622,15 @@ def sync_module_to_android(panel_ip: str = None, interactive: bool = True, force
         session.run_cmd(cleanup_script, check=False)
 
         # Verify and fix all module symlinks (jacktor-api, OpenSSH tools, BusyBox applets)
-        fix_all_module_symlinks(session, busybox_changed=busybox_changed, force=force)
+        if not fix_all_module_symlinks(session, busybox_changed=busybox_changed, force=force):
+            return False
 
         # Install/update system app on device from module's priv-app (after rsync)
         apk_changed = any("JacktorAudio.apk" in f for f in changed_files)
-        if not skip_app and (apk_changed or force):
+        if not skip_app and (apk_changed or (MODULE_APK_DIR / MODULE_APK_NAME).is_file()):
             print("[*] Memasang/memperbarui system app di perangkat...")
-            install_system_app_on_device(session)
+            if not install_system_app_on_device(session):
+                return False
         elif skip_app:
             print("[INFO] Install system app dilewati (--no-app).")
         else:

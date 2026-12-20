@@ -11,27 +11,16 @@
 uint32_t lastRxBlink = 0;
 uint32_t lastTxBlink = 0;
 
-static SemaphoreHandle_t s_uartTxMutex = NULL;
-
-static void ensureUartTxMutex() {
-  if (s_uartTxMutex == NULL) {
-    s_uartTxMutex = xSemaphoreCreateRecursiveMutex();
-  }
+static SemaphoreHandle_t txMutex() {
+  static StaticSemaphore_t storage;
+  static SemaphoreHandle_t mutex = xSemaphoreCreateRecursiveMutexStatic(&storage);
+  return mutex;
 }
 
-bool takeUartTxMutex(TickType_t xTicksToWait) {
-  ensureUartTxMutex();
-  if (s_uartTxMutex != NULL) {
-    return (xSemaphoreTakeRecursive(s_uartTxMutex, xTicksToWait) == pdTRUE);
-  }
-  return true;
+bool takeUartTxMutex(TickType_t wait) {
+  return xSemaphoreTakeRecursive(txMutex(), wait) == pdTRUE;
 }
-
-void giveUartTxMutex() {
-  if (s_uartTxMutex != NULL) {
-    xSemaphoreGiveRecursive(s_uartTxMutex);
-  }
-}
+void giveUartTxMutex() { xSemaphoreGiveRecursive(txMutex()); }
 
 static inline uint32_t millis() {
   return (uint32_t)(esp_timer_get_time() / 1000ULL);
@@ -41,34 +30,28 @@ void ledRxPulse() {
   lastRxBlink = millis();
 }
 
-void sendTelemetry(cJSON *root) {
+static void sendJson(cJSON *root) {
   if (!root) return;
-  char *rendered = cJSON_PrintUnformatted(root);
-  if (rendered) {
-    if (takeUartTxMutex()) {
+  if (takeUartTxMutex()) {
+    static char frame[4096];
+    char *rendered = cJSON_PrintPreallocated(root, frame, sizeof(frame), false) ?
+                     frame : cJSON_PrintUnformatted(root);
+    if (rendered) {
       linkSerial.println(rendered);
       debugSerial.println(rendered);
-      giveUartTxMutex();
+      if (rendered != frame) cJSON_free(rendered);
     }
-    cJSON_free(rendered);
+    giveUartTxMutex();
   }
   cJSON_Delete(root);
+}
+
+void sendTelemetry(cJSON *root) {
+  sendJson(root);
   lastTxBlink = millis();
 }
 
-void sendDebugLogJson(cJSON *root) {
-  if (!root) return;
-  char *rendered = cJSON_PrintUnformatted(root);
-  if (rendered) {
-    if (takeUartTxMutex()) {
-      linkSerial.println(rendered);
-      debugSerial.println(rendered);
-      giveUartTxMutex();
-    }
-    cJSON_free(rendered);
-  }
-  cJSON_Delete(root);
-}
+void sendDebugLogJson(cJSON *root) { sendJson(root); }
 
 void sendDebugLog(const char *msg) {
   if (!msg || !*msg) return;
@@ -109,6 +92,7 @@ void playAckTone() {
 }
 
 void sendAckOkBool(const char *key, bool val, bool tone) {
+  if (int err = stateTakeStorageError()) { sendAckErr(key, esp_err_to_name(err)); return; }
   cJSON *root = cJSON_CreateObject();
   cJSON_AddStringToObject(root, "type", "ack");
   cJSON_AddBoolToObject(root, "ok", true);
@@ -119,6 +103,7 @@ void sendAckOkBool(const char *key, bool val, bool tone) {
 }
 
 void sendAckOkInt(const char *key, int val, bool tone) {
+  if (int err = stateTakeStorageError()) { sendAckErr(key, esp_err_to_name(err)); return; }
   cJSON *root = cJSON_CreateObject();
   cJSON_AddStringToObject(root, "type", "ack");
   cJSON_AddBoolToObject(root, "ok", true);
@@ -129,6 +114,7 @@ void sendAckOkInt(const char *key, int val, bool tone) {
 }
 
 void sendAckOkFloat(const char *key, float val, bool tone) {
+  if (int err = stateTakeStorageError()) { sendAckErr(key, esp_err_to_name(err)); return; }
   cJSON *root = cJSON_CreateObject();
   cJSON_AddStringToObject(root, "type", "ack");
   cJSON_AddBoolToObject(root, "ok", true);
@@ -139,6 +125,7 @@ void sendAckOkFloat(const char *key, float val, bool tone) {
 }
 
 void sendAckOkStr(const char *key, const char *val, bool tone) {
+  if (int err = stateTakeStorageError()) { sendAckErr(key, esp_err_to_name(err)); return; }
   cJSON *root = cJSON_CreateObject();
   cJSON_AddStringToObject(root, "type", "ack");
   cJSON_AddBoolToObject(root, "ok", true);
@@ -149,6 +136,7 @@ void sendAckOkStr(const char *key, const char *val, bool tone) {
 }
 
 void sendAckErr(const char *key, const char *reason) {
+  if (int err = stateTakeStorageError()) reason = esp_err_to_name(err);
   cJSON *root = cJSON_CreateObject();
   cJSON_AddStringToObject(root, "type", "ack");
   cJSON_AddBoolToObject(root, "ok", false);

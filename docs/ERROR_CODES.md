@@ -1,31 +1,23 @@
-# Jacktor Audio - System Error Codes & Telemetry Faults
+# Amplifier diagnostics
 
-This document outlines the hardware error codes displayed on the front panel's TM1637 7-segment display (`tm1637ShowText`) and reported in JSON telemetry (`errors[]` array in `hz1` slow frame) when the system encounters a fault during boot self-test or runtime operation.
+The display code and `hz1.errors[]` are separate signals. Some setup failures appear only in `setup_progress` or `setup_report`. The table distinguishes those from persistent telemetry.
 
----
+| Reference | Firmware indication | Meaning |
+| --- | --- | --- |
+| E-01 | `SMPS_SENSOR_FAULT` on an SMPS sensor trip | Missing or invalid ADS1115 sample. The initial Step 2 check can fail before an SMPS fault is latched. |
+| E-02 | `SMPS_HW_FAULT` | GPIO 15 active LOW or failure to establish the SMPS relay output on GPIO 14. |
+| E-03 | `SPEAKER_PROTECT_FAIL` when latched | Speaker protection on GPIO 35, checked after six seconds. A runtime trip isolates the speaker without rewriting the stored preference. |
+| E-04 | `QCC_POWER_FAIL` during a confirmed power-detect fault | GPIO 5 LOW blocks GAIA. Step 6 also uses E-04 for connection failure. QCC5125 shares the ESP32 standby/logic rail. |
+| E-05 | `SENSOR_FAIL` | A required DS18B20 reading failed, returned 85 °C or reached 2.5 seconds of age. The fan runs at 100%. |
+| E-06 | Setup warning | Missing DS3231. The RTC temperature cannot substitute for a DS18B20 reading. |
+| E-07 | GAIA diagnostic | No dedicated timeout string in `errors[]`. Step 6 currently uses E-04. |
+| E-08 | `OVER_TEMP_FAULT` | The hottest valid thermal sensor reached the configured OTP threshold. |
+| E-09 | `SMPS_LOW_VOLTAGE` | SMPS startup failed voltage qualification or the active rail fell below the cutoff. Standby voltage never triggers UVLO. |
 
-## 1. Error Codes & Fault Table
+E-05 through E-08 are diagnostic references. The current setup paths do not emit separate display codes for them. Additional array entries include `SMPS_OVERVOLTAGE`, `STBY_OVERVOLTAGE` and `MAINTENANCE_DUE`.
 
-| Display Code | Telemetry String (`errors[]`) | Classification | Component / Subsystem | Behavior & Recovery |
-| :---: | :--- | :--- | :--- | :--- |
-| **`E-01`** | `"ADS1115_MISSING"` | **Hardware Critical** | ADS1115 16-bit Voltmeter ADC (I2C `0x48`) | System aborts boot / enters standby to prevent unmonitored SMPS or logic voltage operations. Check I2C SDA/SCL lines. |
-| **`E-02`** | `"SMPS_FAULT"` | **Hardware Critical** | SMPS 65V Power Supply (Optocoupler GPIO 15) | Triggered when SMPS error LED illuminates (short circuit, overcurrent, or internal thermal shutdown). Main relay shuts down immediately. |
-| **`E-03`** | `"SPEAKER_PROTECT"` | **Hardware Critical** | Speaker Protection Board (Optocoupler GPIO 35) | DC offset or speaker relay failure detected. Audio output relay disconnected; requires power cycle. |
-| **`E-04`** | `"QCC_DEAD"` | **Hardware Critical** | Qualcomm QCC5125 Bluetooth Co-processor | Power detect pin (GPIO 5) failed to transition HIGH within 2 seconds of power activation. |
-| **`E-05`** | `"DS18B20_MISSING"` | **Hardware Warning** | DS18B20 1-Wire Digital Thermal Sensor (GPIO 27) | Sensor bus communication failure. System activates failsafe cooling (Fan 100%) as a precaution. |
-| **`E-06`** | `"DS3231_MISSING"` | **Hardware Warning** | DS3231 Real-Time Clock (I2C `0x68`) | Hardware RTC unreadable. System falls back to FreeRTOS software tick timekeeping. |
-| **`E-07`** | `"GAIA_TIMEOUT"` | **Communication** | QCC5125 GAIA SPP Protocol Connection | SPP command handshaking timed out. Bluetooth audio streaming may still function, but app telemetry is disabled. |
-| **`E-08`** | `"OTP"` | **Hardware Critical** | Over-Temperature Protection (Heatsink $\ge 85^\circ\text{C}$) | Thermal trip threshold exceeded. Main power relay trips to standby; fan runs at 100% until heatsink cools. |
-| **`E-09`** | `"SMPS_LOW_VOLTAGE"` | **Hardware Critical** | SMPS 65V Rail Under-Voltage ($< 50.0\text{V}$) | SMPS rail sagged below cutoff while amplifier is active. Standby power rail is strictly excluded from triggering this alarm. |
-| **`ERR `** | `"GENERIC_ERROR"` | **General** | Unclassified System Exception | Fallback code for unhandled critical states or multiple compounding non-critical faults. |
+## Fault lifetime
 
----
+The startup qualification window runs from 1.5 to 4.5 seconds after GPIO 14 reads HIGH. Three distinct consecutive valid samples must reach recovery voltage with GPIO 15 clear. Default cutoff and recovery are 50 V and 52 V. The firmware uses validated NVS settings. Inspect `hz1.smps.fault` for `cause`, `latched`, `active` and `phase`. Power-off clears active status while retaining the trip cause.
 
-## 2. Fault Handling Policies
-
-1. **Hardware Critical Policy**:
-   - Any fault classified as `Hardware Critical` immediately aborts the active sequence, turns off the main SMPS relay (GPIO 14), disengages the speaker relay (GPIO 25), pulses the acoustic alarm buzzer, and transitions the amplifier to safe **Standby Mode**.
-2. **Hardware Warning Policy**:
-   - Warnings do not shut down audio playback. The cooling fan is ramped to 100% (failsafe mode), and the telemetry flags the warning for operator review in the WebUI and Android Panel.
-3. **Under-Voltage Scoping**:
-   - `SMPS_LOW_VOLTAGE` is evaluated exclusively when the amplifier is powered on (`powerIsOn() == true`). The continuous Standby rail (4.3V – 12V) is intentionally prohibited from tripping under-voltage alarms to prevent false triggers during USB-powered bench testing.
+A power-on request with `bypass: true` logs skipped failures as warnings for that session. A failed diagnostic can still appear in the test report. Inspect `hz1.states.on` and `hz1.states.initializing` for runtime state. Speaker isolation and thermal fan override remain available. Power-off clears the bypass.

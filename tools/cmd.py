@@ -11,6 +11,8 @@ Layout:
   y=h-1       : Fixed Bottom Footer (VU Meter Bar)
 """
 
+import queue
+from collections import deque
 import serial
 import serial.tools.list_ports
 import sys
@@ -40,6 +42,7 @@ import threading
 import re
 import subprocess
 import base64
+import textwrap
 from pathlib import Path
 
 TOOLS_DIR = Path(__file__).resolve().parent
@@ -591,6 +594,16 @@ class SafeSerial(serial.Serial):
                 pass
 
 
+_api_clients = {}
+
+
+def _trim_lines(buffer, limit):
+    if len(buffer) > limit:
+        boundary = buffer.find(b"\n", len(buffer) - limit // 2)
+        if boundary >= 0:
+            del buffer[:boundary + 1]
+
+
 class ApiSerialBridge:
     """
     High-Speed HTTP REST & SSE Serial Bridge connecting to the Android panel via jacktor-api (Port 80).
@@ -616,9 +629,7 @@ class ApiSerialBridge:
         raw = str(port_spec or "")
         if raw.lower().startswith("api:"):
             raw = raw[4:]
-        if ":" in raw:
-            raw = raw.split(":", 1)[0]
-        return raw.strip() or "127.0.0.1"
+        return raw.strip() or None
 
     @property
     def is_open(self):
@@ -628,7 +639,10 @@ class ApiSerialBridge:
         if self._opened:
             return
         from auth_client import JacktorApiClient
-        self.client = JacktorApiClient.authenticate(host=self.host, interactive=True)
+        self.client = _api_clients.pop(self.host, None) or JacktorApiClient.authenticate(host=self.host, interactive=True)
+        self._response = None
+        self.ready = threading.Event()
+        self.last_event = time.monotonic()
         self._opened = True
         self._stop_event.clear()
         self._rx_thread = threading.Thread(target=self._rx_worker, daemon=True)
@@ -642,21 +656,26 @@ class ApiSerialBridge:
             try:
                 url = f"{self.client.base_url}?action=stream&token={urllib.parse.quote(self.client.token)}"
                 req = urllib.request.Request(url, headers={"X-Jacktor-Token": self.client.token})
-                with urllib.request.urlopen(req, timeout=10.0) as resp:
+                with urllib.request.urlopen(req, timeout=6.0) as resp:
+                    self._response = resp
+                    self.last_event = time.monotonic()
+                    self.ready.set()
                     for raw_line in resp:
+                        self.last_event = time.monotonic()
                         if self._stop_event.is_set() or not self._opened:
                             break
                         line_str = raw_line.decode("utf-8", errors="replace").strip()
-                        if line_str.startswith("data: "):
-                            payload = line_str[6:].strip() + "\n"
+                        if line_str.startswith("data:"):
+                            payload = line_str[5:].strip() + "\n"
                             with self._lock:
                                 self._rx_buf.extend(payload.encode("utf-8", errors="replace"))
-                                if len(self._rx_buf) > 65536:
-                                    del self._rx_buf[:32768]
-            except Exception:
-                if self._stop_event.is_set() or not self._opened:
-                    break
-                time.sleep(1.0)
+                                _trim_lines(self._rx_buf, 65536)
+            except (OSError, ValueError, AttributeError):
+                pass
+            finally:
+                self.ready.clear()
+                self._response = None
+            self._stop_event.wait(1)
 
     @property
     def in_waiting(self):
@@ -715,7 +734,8 @@ class ApiSerialBridge:
             else:
                 cmd_str = str(data).strip()
             if cmd_str:
-                self.client.send_amp_cmd(cmd_str)
+                if self.client.send_amp_cmd(cmd_str).get("ok") is False:
+                    return 0
             return len(data)
         except Exception:
             return 0
@@ -730,6 +750,12 @@ class ApiSerialBridge:
     def close(self):
         self._opened = False
         self._stop_event.set()
+        try:
+            self._response.fp.raw._sock.shutdown(socket.SHUT_RDWR)
+        except (AttributeError, OSError):
+            pass
+        if self._rx_thread:
+            self._rx_thread.join(timeout=1)
         self.client = None
         with self._lock:
             self._rx_buf.clear()
@@ -799,7 +825,7 @@ class TcpSerialBridge:
                 with self._lock:
                     self._rx_buf.extend(data)
                     if len(self._rx_buf) > 1048576:
-                        del self._rx_buf[:524288]
+                        _trim_lines(self._rx_buf, 1048576)
             except Exception:
                 break
         self._opened = False
@@ -1315,7 +1341,7 @@ class AdbSerialBridge:
                 with self._lock:
                     self._rx_buf.extend(chunk)
                     if len(self._rx_buf) > 262144:
-                        del self._rx_buf[:-131072]
+                        _trim_lines(self._rx_buf, 262144)
             except Exception:
                 break
         self._opened = False
@@ -1416,6 +1442,7 @@ class JacktorHybridMonitor:
         self.ser = None
         self.running = False
         self.debug_mode = False
+        self._pending_factory_reset = False
 
         self.status = {
             "fw_ver": "N/A",
@@ -1536,16 +1563,18 @@ class JacktorHybridMonitor:
         self.last_rx_flash = 0.0
         self.last_tx_flash = 0.0
 
-        try:
-            self.log_file = open("log.txt", "a", encoding="utf-8")
-        except Exception:
-            self.log_file = None
-
-        try:
-            self.log_error_file = open("log_error.txt", "a", encoding="utf-8")
-        except Exception:
-            self.log_error_file = None
-
+        self._logs = queue.Queue(4096)
+        self._disk = threading.Thread(target=self._write_logs, daemon=True)
+        self._disk.start()
+        self._records = deque(maxlen=512)
+        self._latest = deque(maxlen=1)
+        self._tx = queue.Queue(64)
+        self._last_sample = 0
+        self._request = threading.Event()
+        self._io_stop = threading.Event()
+        self._io = None
+        self._parts = {}
+        self._cmd_summary_logged = set()
         self._last_smps_volt = self._load_cached_smps_volt()
         if self._last_smps_volt > 10.0:
             self.last_known_on_volt = self._last_smps_volt
@@ -1720,7 +1749,34 @@ class JacktorHybridMonitor:
 
     def draw_log(self):
         try:
-            total = len(self.log_lines)
+            max_w = max(1, self.width - 1)
+            has_colors = curses.has_colors()
+            visual_lines = []
+            for raw_line in self.log_lines:
+                color_pair = 1
+                if has_colors:
+                    if any(x in raw_line for x in ["LOG[ERROR]", "LOG[CRASH]", "Guru Meditation", "Backtrace:", "ACK ERR:", "FAILED", "FAIL"]):
+                        color_pair = 4
+                    elif any(x in raw_line for x in ["LOG[WARN]", "WARNING"]):
+                        color_pair = 3
+                    elif any(x in raw_line for x in ["LOG[INFO]", "LOG[SETUP]", "LOG[SELFTEST]", "[BOOT]"]):
+                        color_pair = 2
+                    elif any(x in raw_line for x in ["ACK OK:", "SUCCESS", "CONNECTED", "[ PASS ]"]):
+                        color_pair = 5
+                    elif any(x in raw_line for x in ["TX ->", "TX RAW"]):
+                        color_pair = 6
+
+                wrapped = textwrap.wrap(
+                    raw_line,
+                    width=max_w,
+                    break_long_words=True,
+                    break_on_hyphens=False,
+                    replace_whitespace=False,
+                ) or [""]
+                for chunk in wrapped:
+                    visual_lines.append((chunk, color_pair))
+
+            total = len(visual_lines)
             if total <= self.log_h:
                 start = 0
             else:
@@ -1730,7 +1786,7 @@ class JacktorHybridMonitor:
                 start = max(0, total - self.log_h - self.log_offset)
 
             end = min(total, start + self.log_h)
-            visible = self.log_lines[start:end]
+            visible = visual_lines[start:end]
 
             for i in range(self.log_h):
                 r = self.log_y + i
@@ -1739,22 +1795,9 @@ class JacktorHybridMonitor:
                 self.stdscr.move(r, 0)
                 self.stdscr.clrtoeol()
                 if i < len(visible):
-                    txt = visible[i][: self.width - 1]
+                    txt, color_pair = visible[i]
                     try:
-                        color_pair = 1
-                        if curses.has_colors():
-                            if any(x in txt for x in ["LOG[ERROR]", "LOG[CRASH]", "Guru Meditation", "Backtrace:", "ACK ERR:", "FAILED", "FAIL"]):
-                                color_pair = 4
-                            elif any(x in txt for x in ["LOG[WARN]", "WARNING"]):
-                                color_pair = 3
-                            elif any(x in txt for x in ["LOG[INFO]", "LOG[SETUP]", "LOG[SELFTEST]", "[BOOT]"]):
-                                color_pair = 2
-                            elif any(x in txt for x in ["ACK OK:", "SUCCESS", "CONNECTED", "[ PASS ]"]):
-                                color_pair = 5
-                            elif any(x in txt for x in ["TX ->", "TX RAW"]):
-                                color_pair = 6
-
-                        self.stdscr.addstr(r, 0, txt, curses.color_pair(color_pair))
+                        self.stdscr.addstr(r, 0, txt[:max_w], curses.color_pair(color_pair))
                     except curses.error:
                         pass
         except Exception:
@@ -1794,22 +1837,10 @@ class JacktorHybridMonitor:
                 self.log_lines.append(text_str)
                 file_line = f"{text_str}\n"
 
-        if hasattr(self, 'log_file') and self.log_file:
-            try:
-                self._check_and_rotate_log_file(self.log_file, "log.txt")
-                self.log_file.write(file_line)
-                self.log_file.flush()
-            except Exception:
-                pass
-
+        self._enqueue_log("log.txt", file_line)
         is_error_log = any(x in text_str for x in ["LOG[ERROR]", "LOG[CRASH]", "LOG[PARSE_ERR]", "Guru Meditation", "Backtrace:", "ACK ERR:", "FAILED", "FAIL", "E (", "W ("])
-        if is_error_log and hasattr(self, 'log_error_file') and self.log_error_file:
-            try:
-                self._check_and_rotate_log_file(self.log_error_file, "log_error.txt")
-                self.log_error_file.write(file_line)
-                self.log_error_file.flush()
-            except Exception:
-                pass
+        if is_error_log:
+            self._enqueue_log("log_error.txt", file_line)
 
         if len(self.log_lines) > self.max_log_lines:
             self.log_lines = self.log_lines[-self.max_log_lines :]
@@ -1817,22 +1848,37 @@ class JacktorHybridMonitor:
         if self.log_offset == 0:
             self.log_dirty = True
 
-    def _check_and_rotate_log_file(self, f_obj, filename):
-        if f_obj:
-            try:
-                f_obj.flush()
-                pos = f_obj.tell()
-                if pos > 5 * 1024 * 1024:  # 5 MB limit
-                    f_obj.close()
-                    new_f = open(filename, "w", encoding="utf-8")
-                    new_f.write(f"[{datetime.now().strftime('%H:%M:%S')}] --- LOG FILE TRUNCATED (SIZE EXCEEDED 5MB) ---\n")
-                    new_f.flush()
-                    if filename == "log.txt":
-                        self.log_file = new_f
-                    elif filename == "log_error.txt":
-                        self.log_error_file = new_f
-            except Exception:
-                pass
+    def _enqueue_log(self, filename, line):
+        try:
+            self._logs.put_nowait((filename, line))
+        except queue.Full:
+            pass
+
+    def _write_logs(self):
+        while True:
+            item = self._logs.get()
+            if item is None:
+                return
+            batch = {}
+            for _ in range(256):
+                name, line = item
+                batch.setdefault(name, []).append(line)
+                if self._logs.empty() or _ == 255:
+                    break
+                item = self._logs.get()
+                if item is None:
+                    break
+            for name, lines in batch.items():
+                try:
+                    if os.path.exists(name) and os.path.getsize(name) >= 5 * 1024 * 1024:
+                        os.replace(name, name + ".1")
+                    with open(name, "a", encoding="utf-8") as log:
+                        log.writelines(lines)
+                except OSError:
+                    continue
+            if item is None:
+                return
+            time.sleep(0.05)
 
     def draw_input(self):
         prompt = ".. " if self.multiline_buf else "> "
@@ -1910,21 +1956,14 @@ class JacktorHybridMonitor:
             except (ValueError, TypeError):
                 voltage = 0.0
 
-            if pwr_str == 'ON':
-                volt_val = voltage if voltage > 0.0 else (getattr(self, "last_known_on_volt", 0.0) or v_stby)
-                if volt_val > 0.0:
-                    self.last_known_on_volt = volt_val
-            else:
-                volt_val = v_stby if v_stby > 0.0 else (getattr(self, "last_known_stby_volt", 0.0) or voltage)
-                if volt_val > 0.0:
-                    self.last_known_stby_volt = volt_val
-            volt_str = f"{volt_val:>4.1f}V"
+            volt_val = voltage if pwr_str == "ON" else v_stby
+            volt_str = f"{volt_val:>4.1f}V" if math.isfinite(volt_val) else "--.-V"
 
             try:
                 temp_val = float(s.get("temp", 0.0) or 0.0)
             except (ValueError, TypeError):
                 temp_val = 0.0
-            temp_str = f"{temp_val:>4.1f}°C"
+            temp_str = f"{temp_val:>4.1f}°C" if math.isfinite(temp_val) else "--.-°C"
 
             fan_mode = str(s.get("fan_mode", "auto"))
             try:
@@ -2265,15 +2304,14 @@ class JacktorHybridMonitor:
                 self.port = p
                 self.last_rx_time = time.time()
                 self.log_print(f"CONNECTED to {self.port} @ {self.baud} baud")
-                req_timeout = 0.85 if str(self.port).lower().startswith(("adb:", "ssh:")) else 0.45
-                self.request_commands_list(timeout=req_timeout)
+                self._start_io()
                 return True
 
             except Exception:
                 self.ser = None
 
         # Fallback: if primary local port failed, auto-detect local port candidates
-        if not str(self.port or "").lower().startswith(("adb:", "ssh:")):
+        if not str(self.port or "").lower().startswith(("api:", "adb:", "ssh:")):
             auto_p = select_port_interactive()
             if auto_p and auto_p != self.port:
                 try:
@@ -2288,7 +2326,7 @@ class JacktorHybridMonitor:
                     self.port = auto_p
                     self.last_rx_time = time.time()
                     self.log_print(f"CONNECTED to fallback port {self.port} @ {self.baud} baud")
-                    self.request_commands_list(timeout=0.45)
+                    self._start_io()
                     return True
                 except Exception:
                     self.ser = None
@@ -2297,58 +2335,103 @@ class JacktorHybridMonitor:
             self.log_print(f"Connection failed to {self.port or 'specified ports'}")
         return False
 
-    def request_commands_list(self, timeout=0.45):
-        """
-        Requests the full command & category capability list from firmware and
-        synchronously drains the serial port in a tight sub-millisecond loop so
-        the ~9KB commands_list JSON packet never overflows the 4KB Linux kernel
-        N_TTY flip buffer while curses UI is initializing or rendering.
-        """
-        if not self.ser or not getattr(self.ser, "is_open", False):
-            return False
-
-        self.last_commands_req_time = time.time()
-        try:
-            init_cmd = b'\n{"type":"get_commands"}\n'
-            self.ser.write(init_cmd)
-            self.ser.flush()
-            self._record_tx(len(init_cmd))
-            self.commands_requested = True
-        except Exception:
-            return False
-
-        t0 = time.time()
-        amp_received_at = None
-        while time.time() - t0 < timeout:
-            try:
-                waiting = self.ser.in_waiting
-                if waiting > 0:
-                    chunk_bytes = self.ser.read(waiting)
-                    if chunk_bytes:
-                        now = time.time()
-                        self.last_rx_time = now
-                        self._record_rx(len(chunk_bytes), now)
-                        chunk_text = chunk_bytes.decode("utf-8", errors="replace").replace("\x00", "")
-                        if chunk_text:
-                            self.rx_buffer += chunk_text
-                            while "\n" in self.rx_buffer:
-                                line, self.rx_buffer = self.rx_buffer.split("\n", 1)
-                                self._extract_and_process_line(line)
-                            if "AMPLIFIER" in self.fw_categories:
-                                if amp_received_at is None:
-                                    amp_received_at = time.time()
-                                elif time.time() - amp_received_at >= 0.04:
-                                    break
-                else:
-                    if amp_received_at is not None and time.time() - amp_received_at >= 0.04:
-                        break
-                    time.sleep(0.0005)
-            except Exception:
-                break
-
+    def request_commands_list(self, timeout=None):
+        if time.monotonic() - getattr(self, "_last_request", -10) >= 3:
+            self._request.set()
         return bool(self.fw_categories)
 
+    def _start_io(self):
+        self._parts.clear()
+        self._cmd_summary_logged.clear()
+        self.fw_categories.clear()
+        self.supported_commands = None
+        self.amp_commands.clear()
+        self.panel_commands.clear()
+        self._records.clear()
+        self._latest.clear()
+        self._last_sample = 0
+        self._io_stop = threading.Event()
+        self._request.set()
+        self._io = threading.Thread(target=self._read_port, args=(self.ser, self._io_stop), daemon=True)
+        self._io.start()
+
+    def _read_port(self, port, stop):
+        pending = bytearray()
+        discard = False
+        last_data = last_ping = time.monotonic()
+        was_ready = False
+        api = isinstance(port, ApiSerialBridge)
+        try:
+            while not stop.is_set() and port.is_open:
+                now = time.monotonic()
+                ready = not api or port.ready.is_set()
+                if api and ready and now - port.last_event > 6:
+                    port.ready.clear()
+                    try:
+                        port._response.fp.raw._sock.shutdown(socket.SHUT_RDWR)
+                    except (OSError, AttributeError):
+                        pass
+                    continue
+                if ready and (not was_ready or self._request.is_set()):
+                    self._request.clear()
+                    self._last_request = now
+                    port.write(b'{"type":"get_commands"}\n')
+                was_ready = ready
+                if ready and not self._tx.empty():
+                    owner, payload = self._tx.get_nowait()
+                    if owner is port and port.write(payload) != len(payload):
+                        self._records.append("TX failed")
+                waiting = port.in_waiting
+                if not waiting:
+                    if api and ready and now - last_data > 3 and now - last_ping > 3:
+                        last_ping = now
+                        port.write(b'{"type":"ping"}\n')
+                    elif not api and now - last_data > 3.5:
+                        break
+                    stop.wait(0.005)
+                    continue
+                chunk = port.read(min(waiting, 65536))
+                if not chunk:
+                    stop.wait(0.005)
+                    continue
+                last_data = time.monotonic()
+                self.last_rx_time = time.time()
+                self._record_rx(len(chunk), self.last_rx_time)
+                pending.extend(chunk)
+                while b"\n" in pending:
+                    raw, _, pending = pending.partition(b"\n")
+                    if not discard and len(raw) <= 65536:
+                        line = raw.decode("utf-8", "replace").strip()
+                        try:
+                            obj = json.loads(line)
+                        except ValueError:
+                            obj = None
+                        if isinstance(obj, dict) and isinstance(obj.get("rt"), dict) and "hz1" not in obj:
+                            self._latest.append((obj, last_data))
+                        elif obj is not None:
+                            self._records.append(line)
+                        else:
+                            # Drop truncated JSON telemetry fragments (e.g. missing leading '{')
+                            is_json_frag = (
+                                (line.endswith("}") and not line.startswith("{"))
+                                or any(k in line for k in ('"hz1":', '"rt":', '"rtc_c":', '"v_stby":', '"class_ab":', '"class_d":', '"nvs":'))
+                            )
+                            if not is_json_frag:
+                                self._records.append(line)
+                    discard = False
+                if len(pending) > 65536:
+                    pending.clear()
+                    discard = True
+        except (OSError, ValueError, serial.SerialException) as exc:
+            self._records.append(f"Transport failed: {exc}")
+        finally:
+            if not stop.is_set():
+                port.close()
+
     def disconnect(self):
+        self._io_stop.set()
+        if self._io:
+            self._io.join(timeout=0.3)
         if hasattr(self, 'ser') and self.ser:
             try:
                 if self.ser.is_open:
@@ -2365,13 +2448,12 @@ class JacktorHybridMonitor:
                 return
         try:
             data = (json_str + "\n").encode("utf-8", errors="ignore")
-            self.ser.write(data)
-            self.ser.flush()
+            self._tx.put_nowait((self.ser, data))
             self._record_tx(len(data))
             self.log_print(f"TX -> {json_str}")
         except Exception as e:
             self.log_print(f"Send error: {e}")
-            self.ser = None
+            return
 
     def send_raw(self, cmd_str):
         if not self.ser or not self.ser.is_open:
@@ -2380,13 +2462,12 @@ class JacktorHybridMonitor:
                 return
         try:
             data = (cmd_str + "\n").encode("utf-8", errors="ignore")
-            self.ser.write(data)
-            self.ser.flush()
+            self._tx.put_nowait((self.ser, data))
             self._record_tx(len(data))
             self.log_print(f"TX RAW -> {cmd_str}")
         except Exception as e:
             self.log_print(f"Send error: {e}")
-            self.ser = None
+            return
 
     def send_command(self, cmd_dict, quiet=False):
         command = {"type": "cmd", "cmd": cmd_dict}
@@ -2398,15 +2479,14 @@ class JacktorHybridMonitor:
                 return
         try:
             data = (json_str + "\n").encode("utf-8", errors="ignore")
-            self.ser.write(data)
-            self.ser.flush()
+            self._tx.put_nowait((self.ser, data))
             self._record_tx(len(data))
             if not quiet:
                 self.log_print(f"TX -> {json_str}")
         except Exception as e:
             if not quiet:
                 self.log_print(f"Send error: {e}")
-            self.ser = None
+            return
 
     def send_analyzer(self, cmd, **kwargs):
         data = {"type": "analyzer", "cmd": cmd}
@@ -2428,6 +2508,7 @@ class JacktorHybridMonitor:
             if "hz1" in data:
                 hz1 = data["hz1"]
                 if isinstance(hz1, dict):
+                    self._last_sample = time.monotonic()
                     self.status["fw_ver"] = str(hz1.get("fw_ver", "N/A") or "N/A")
                     self.status["time"] = str(hz1.get("time", "N/A") or "N/A")
 
@@ -2446,20 +2527,11 @@ class JacktorHybridMonitor:
                     smps = hz1.get("smps", {})
                     if isinstance(smps, dict):
                         try:
-                            smps_v = float(smps.get("v", 0.0) or 0.0)
-                            if smps_v > 0.0:
-                                self.status["voltage"] = smps_v
-                                self.last_known_on_volt = smps_v
-                                self.header_dirty = True
-                                self._save_cached_smps_volt(smps_v)
+                            smps_v = float(smps["v"]) if smps.get("v") is not None else float("nan")
+                            self.status["voltage"] = smps_v
+                            self.header_dirty = True
+                            if smps_v > 0:
                                 self._update_step3_log_line(smps_v)
-                            elif self.status.get("power") == "ON":
-                                if getattr(self, "last_known_on_volt", 0.0) > 0.0:
-                                    self.status["voltage"] = self.last_known_on_volt
-                                    self.header_dirty = True
-                            else:
-                                self.status["voltage"] = 0.0
-                                self.header_dirty = True
                         except (ValueError, TypeError):
                             pass
                     elif self.status.get("power") != "ON":
@@ -2567,35 +2639,11 @@ class JacktorHybridMonitor:
                                     self.status["errors"].remove("SPEAKER_PROTECT_FAIL")
                             self.header_dirty = True
 
-                    if "v_stby" in rt:
-                        try:
-                            v_st = float(rt["v_stby"])
-                            if v_st != self.status.get("v_stby"):
-                                self.status["v_stby"] = v_st
-                                self.header_dirty = True
-                        except (ValueError, TypeError):
-                            pass
-
-                    if "v_smps" in rt:
-                        try:
-                            smps_v = float(rt["v_smps"])
-                            if smps_v > 0.0 or self.status.get("power") != "ON":
-                                if smps_v != self.status.get("voltage"):
-                                    self.status["voltage"] = smps_v
-                                    if smps_v > 0.0:
-                                        self.last_known_on_volt = smps_v
-                                    self.header_dirty = True
-                        except (ValueError, TypeError):
-                            pass
-
-                    if "heat_c" in rt and rt["heat_c"] is not None:
-                        try:
-                            heat_val = float(rt["heat_c"])
-                            if heat_val != self.status.get("temp"):
-                                self.status["temp"] = heat_val
-                                self.header_dirty = True
-                        except (ValueError, TypeError):
-                            pass
+                    for key, field in (("v_stby", "v_stby"), ("v_smps", "voltage"), ("heat_c", "temp")):
+                        if key in rt:
+                            value = rt[key]
+                            self.status[field] = float(value) if isinstance(value, (int, float)) else float("nan")
+                            self.header_dirty = True
 
                     try:
                         vu_raw = int(rt.get("vu", 0) or 0)
@@ -2681,11 +2729,7 @@ class JacktorHybridMonitor:
                                 f"R: gate={gate_r} mag={mag_r}@{f_r}Hz(bk={bk_r},dc={dc_r},raw={raw_r}) | "
                                 f"BandsL={b_l} | BandsR={b_r}"
                             )
-                            try:
-                                with open("telemetry.log", "a", encoding="utf-8") as f_diag:
-                                    f_diag.write(f"[{datetime.now().strftime('%H:%M:%S.%f')[:-3]}] {log_msg}\n")
-                            except Exception:
-                                pass
+                            self._enqueue_log("telemetry.log", f"[{datetime.now():%H:%M:%S.%f}] {log_msg}\n")
 
                     self.vu_dirty = True
         except Exception as e:
@@ -2992,7 +3036,22 @@ class JacktorHybridMonitor:
                                     for ex_cmd, ex_desc in extra_cat_items[c_name]:
                                         if ex_cmd not in existing_cmds:
                                             items_list.append({"cmd": ex_cmd, "desc": ex_desc})
-                    self.fw_categories[origin] = cats
+                    merged = {c["name"]: c for c in self.fw_categories.get(origin, [])}
+                    for category in cats:
+                        if not isinstance(category, dict) or not category.get("name"):
+                            continue
+                        name = category["name"]
+                        if name.startswith("gaia_"):
+                            name = "gaia"
+                        items = merged.get(name, {}).get("items", []) + category.get("items", [])
+                        merged[name] = dict(category, name=name, items=list({
+                            it["cmd"]: it for it in items if isinstance(it, dict) and it.get("cmd")
+                        }.values()))
+                    self.fw_categories[origin] = list(merged.values())
+                    total = data.get("total", 1)
+                    if isinstance(total, int) and 0 < total <= 128:
+                        self._parts.setdefault(origin, set()).add(data.get("index", 0))
+                        self._incomplete = len(self._parts[origin]) < total
 
                 cmds = data.get("commands", [])
                 if isinstance(cmds, list):
@@ -3009,9 +3068,9 @@ class JacktorHybridMonitor:
                             "gain-l", "gain-r", "noise-l", "noise-r",
                             "mute", "calibrate", "stats", "scan"
                         })
-                        self.amp_commands = cmd_set
+                        self.amp_commands.update(cmd_set)
                     elif origin == "PANEL":
-                        self.panel_commands = cmd_set
+                        self.panel_commands.update(cmd_set)
 
                     if self.supported_commands is None:
                         self.supported_commands = set()
@@ -3019,8 +3078,20 @@ class JacktorHybridMonitor:
 
                     origin_label = "HYBRID (AMPLIFIER + PANEL)" if (self.amp_commands and self.panel_commands) else origin
                     self.device_origin = origin_label
-                    cat_cnt = len(cats) if isinstance(cats, list) else 0
-                    self.log_print(f"LOG[INFO][{origin}] Command capability list received ({len(cmd_set)} commands in {cat_cnt} categories from {origin})")
+                    total_parts = data.get("total", 1)
+                    parts_done = (
+                        not isinstance(total_parts, int)
+                        or total_parts <= 1
+                        or len(self._parts.get(origin, set())) >= total_parts
+                    )
+                    if parts_done and origin not in self._cmd_summary_logged:
+                        self._cmd_summary_logged.add(origin)
+                        total_cats = len(self.fw_categories.get(origin, []))
+                        total_cmds = (
+                            len(self.amp_commands) if origin == "AMPLIFIER"
+                            else (len(self.panel_commands) if origin == "PANEL" else len(cmd_set))
+                        )
+                        self.log_print(f"LOG[INFO][{origin}] Command capability list received ({total_cmds} commands in {total_cats} categories from {origin})")
         except Exception as e:
             self.log_print(f"LOG[PARSE_ERR][RAW] Error in process_json_data: {e}")
 
@@ -3085,88 +3156,16 @@ class JacktorHybridMonitor:
             except Exception:
                 pass
 
-    def _reopen_stalled_port(self):
-        # CP210x/CH34x: relay switching EMI can stall the USB bulk-IN endpoint
-        # (kernel: "urb stopped: -32"). Linux then stops delivering RX data until
-        # the tty is closed and reopened. SafeSerial (~HUPCL) reopens without resetting MCU.
-        port = self.port
-        try:
-            if self.ser:
-                self.ser.close()
-        except Exception:
-            pass
-        self.ser = None
-        self.rx_buffer = ""
-        self.last_rx_time = time.time()
-        if port:
-            try:
-                self.ser = open_serial_port(port, baudrate=self.baud, timeout=0, write_timeout=1)
-            except Exception:
-                self.ser = None
-
     def handle_serial(self):
-        if not self.ser or not getattr(self.ser, 'is_open', False):
-            return
-
-        now = time.time()
-        if not hasattr(self, "last_rx_time") or self.last_rx_time is None:
-            self.last_rx_time = now
-
-        try:
-            waiting = self.ser.in_waiting
-        except Exception:
-            try:
-                if self.ser:
-                    self.ser.close()
-            except Exception:
-                pass
-            self.ser = None
-            return
-
-        if waiting <= 0:
-            # ESP32 transmits 20Hz realtime telemetry every 50ms. If RX is silent > stall_timeout,
-            # relay switching EMI likely stalled the USB bulk-IN URB; reopen immediately.
-            stall_timeout = 3.5 if str(self.port or "").lower().startswith(("adb:", "ssh:")) else 0.45
-            if now - self.last_rx_time > stall_timeout:
-                self.last_rx_time = now
-                self._reopen_stalled_port()
-            return
-
-        try:
-            chunk_bytes = self.ser.read(waiting)
-        except Exception:
-            try:
-                if self.ser:
-                    self.ser.close()
-            except Exception:
-                pass
-            self.ser = None
-            return
-
-        if not chunk_bytes:
-            return
-        self.last_rx_time = now
-        self._record_rx(len(chunk_bytes), now)
-
-        # Decode incoming bytes with utf-8, replace noise errors
-        chunk_text = chunk_bytes.decode("utf-8", errors="replace").replace("\x00", "")
-        if not chunk_text:
-            return
-
-        self.rx_buffer += chunk_text
-
-        if len(self.rx_buffer) > 131072:
-            self.rx_buffer = self.rx_buffer[-65536:]
-
-        lines_processed = 0
-        while "\n" in self.rx_buffer and lines_processed < 50:
-            line, self.rx_buffer = self.rx_buffer.split("\n", 1)
-            lines_processed += 1
-            try:
-                self._extract_and_process_line(line)
-            except Exception as e:
-                if getattr(self, "debug_mode", False):
-                    self.log_print(f"LOG[WARN] line processing error: {e}")
+        for _ in range(min(40, len(self._records))):
+            self._extract_and_process_line(self._records.popleft())
+        if self._latest:
+            frame, received = self._latest.popleft()
+            self.process_json_data(frame)
+            self._last_sample = received
+        if not self.ser or not self.ser.is_open or time.monotonic() - self._last_sample > 3:
+            for key in ("voltage", "v_stby", "temp", "rtc_temp", "v_vdd", "v_esp"):
+                self.status[key] = float("nan")
 
     def process_input_line(self, line_text):
         line = line_text.strip()
@@ -3323,6 +3322,8 @@ class JacktorHybridMonitor:
     }
 
     CMD_ALIASES = {
+        "factory_reset": "factory-reset",
+        "reset": "factory-reset",
         "audio-relay-on": "audio-on",
         "audio-relay-off": "audio-off",
         "spk-pwr-on": "spk-on",
@@ -3355,8 +3356,6 @@ class JacktorHybridMonitor:
         return False
 
     def get_all_command_names(self):
-        if not self.fw_categories:
-            self.request_commands_list(timeout=0.4)
         cmds = set(self.HOST_BUILTIN_COMMANDS)
         if self.supported_commands:
             cmds.update(self.supported_commands)
@@ -3367,8 +3366,6 @@ class JacktorHybridMonitor:
         Dynamically merges host built-in commands with telemetry categories received from firmware.
         Firmware categories and command descriptions are NEVER hardcoded in cmd.py.
         """
-        if not self.fw_categories:
-            self.request_commands_list(timeout=0.45)
 
         merged = {}
 
@@ -3541,6 +3538,16 @@ class JacktorHybridMonitor:
 
         action = parts[0].lower()
         args = parts[1:] if len(parts) > 1 else []
+
+        if self._pending_factory_reset:
+            self._pending_factory_reset = False
+            if action in ("y", "yes"):
+                self.send_command({"factory_reset": True})
+                self.log_print("[WARN] Factory reset confirmed — erasing NVS & rebooting ESP32...")
+                return
+            self.log_print("[INFO] Factory reset cancelled.")
+            if action in ("n", "no"):
+                return
 
         if self.supported_commands is not None and not self._is_cmd_supported(action):
             self.log_print(f"[ERROR] Command '{action}' is not supported on device {self.device_origin}.")
@@ -3799,8 +3806,15 @@ class JacktorHybridMonitor:
         elif action == "nvs-reset":
             self.send_command({"nvs_reset": True})
 
-        elif action == "reset":
-            self.send_command({"factory_reset": True})
+        elif action in ("factory-reset", "factory_reset", "reset"):
+            confirmed = any(arg.lower() in ("--yes", "-y", "yes") for arg in args)
+            if confirmed:
+                self._pending_factory_reset = False
+                self.send_command({"factory_reset": True})
+                self.log_print("[WARN] Factory reset command sent — erasing NVS & rebooting ESP32...")
+            else:
+                self._pending_factory_reset = True
+                self.log_print("[WARN] Confirm FACTORY RESET (erases all NVS settings & reboots ESP32)? Type 'y' to proceed or 'n' to cancel (or run 'factory-reset --yes').")
 
         elif action == "stats":
             self.send_command({"stats": True})
@@ -3856,7 +3870,10 @@ class JacktorHybridMonitor:
             self.running = False
 
         else:
-            self.log_print(f"Unknown command: '{action}'. Type 'help' for available commands.")
+            if self.supported_commands is not None and self._is_cmd_supported(action):
+                self.send_raw(cmd)
+            else:
+                self.log_print(f"Unknown command: '{action}'. Type 'help' for available commands.")
 
     def recalc_layout(self):
         new_h, new_w = self.stdscr.getmaxyx()
@@ -4758,7 +4775,7 @@ class JacktorHybridMonitor:
 
                 try:
                     self.handle_serial()
-                    if not self.fw_categories and self.ser and getattr(self.ser, "is_open", False):
+                    if (not self.fw_categories or getattr(self, "_incomplete", False)) and self.ser and getattr(self.ser, "is_open", False):
                         if time.time() - getattr(self, "last_commands_req_time", 0.0) >= 1.0:
                             self.request_commands_list(timeout=0.35)
                 except Exception as e:
@@ -5132,6 +5149,8 @@ class JacktorHybridMonitor:
                 time.sleep(0.05)
 
         self.disconnect()
+        self._logs.put(None)
+        self._disk.join(timeout=2)
 
 
 def get_connected_adb_devices():
@@ -5265,6 +5284,9 @@ def select_target_interactive():
         return port
 
     print("[INFO] Mendeteksi IP Panel Android Jacktor Audio di jaringan...")
+    if cli_host:
+        if not verify_jacktor_ip(cli_host):
+            raise SystemExit("Invalid or unverified panel address")
     panel_ip = cli_host or discover_jacktor_panel(interactive=True)
     if not panel_ip:
         print("[ERROR] Panel Android Jacktor Audio tidak ditemukan di jaringan!")
@@ -5273,6 +5295,7 @@ def select_target_interactive():
     from auth_client import JacktorApiClient
     print(f"[INFO] Menghubungkan ke Jacktor API pada Panel Android ({panel_ip}:80)...")
     client = JacktorApiClient.authenticate(host=panel_ip, interactive=True)
+    _api_clients[panel_ip] = client
     api_spec = f"api:{panel_ip}"
     print(f"[OK] Terhubung melalui Jacktor API (Panel: {panel_ip} -> HTTP Port 80)")
     return api_spec

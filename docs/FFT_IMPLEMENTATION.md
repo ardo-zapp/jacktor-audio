@@ -6,7 +6,7 @@ The Jacktor Audio Analyzer implements a high-precision Stereo Real-Time Spectrum
 
 The system is specifically engineered to meet industrial audio standards:
 1. **ESP-IDF Continuous ADC DMA Driver** (`esp_adc/adc_continuous.h`) featuring *Dual-Channel Interleaved Sampling* at an aggregate conversion rate of **88.2 kHz** (yielding an effective sampling rate of **44.1 kHz per channel** for Left and Right channels simultaneously).
-2. **KissFFT Real-to-Complex Transform Engine** (`kiss_fftr`) with $N=1024$ and a *single-instance shared configuration* twiddle factor for internal DRAM optimization, supporting selectable 8, 16, 32, and 64 logarithmic frequency bands.
+2. **KissFFT Real-to-Complex Transform Engine** (`kiss_fftr`) with $N=1024$ and a *single-instance shared configuration* twiddle factor for internal DRAM optimization, supporting selectable 8, 16, 24, 32, and 64 logarithmic frequency bands.
 3. **Advanced Digital Signal Processing (DSP Pipeline)**:
    - **Sliding-Window Ring Buffer Drainage**: 1024-sample non-blocking DMA ring buffer drain.
    - **Dynamic DC Offset Removal**: Real-time independent mean baseline estimation and compensation per channel.
@@ -81,9 +81,9 @@ flowchart TD
     G --> H["Welch EMA Smoothing (alpha: 0.28 / 0.20)"]
     H --> I["Dynamic Leaky Baseline Noise Estimator"]
     I --> J["Coherent Bin Lock & Noise Gate"]
-    J --> K["8/16/32/64-Band Logarithmic Cutoff Mapping"]
+    J --> K["8/16/24/32/64-Band Logarithmic Cutoff Mapping"]
     K --> L["Logarithmic VU Meter & Contrast Mapping"]
-    L --> M["Telemetry Streaming (rt @ 30 FPS)"]
+    L --> M["Telemetry Streaming (rt @ 20 Hz)"]
 ```
 
 ### 3.1 1-Pole IIR DC Blocker Filter ($R = 0.996\text{f}$)
@@ -139,10 +139,16 @@ Random thermal noise exhibits diffuse characteristics, hopping randomly across b
 
 ---
 
-## 4. Multi-Band Spectrum Layout (8, 16, 32, 64 Bands)
+## 4. Multi-Band Spectrum Layout (8, 16, 24, 32, 64 Bands)
 
 The KissFFT engine calculates $N/2 = 512$ real frequency bins spaced at $\Delta f = 44100 / 1024 \approx 43.066\text{ Hz}$. These bins are aggregated into logarithmic frequency groups matching human auditory perception across the 30 Hz to 18 kHz range:
 - **8 Bands**: Compact layout for embedded displays.
+- **8 Bands** for compact displays.
 - **16 Bands**: Standard balanced display for WebUI and TUI monitor.
+- **24 Bands** for intermediate resolution.
 - **32 Bands**: High-resolution studio monitoring layout.
 - **64 Bands**: Ultra-fine diagnostic spectrum layout for mastering observation.
+
+## Scheduling and transport
+
+The analyzer task is pinned to Core 1. The application loop runs on Core 0. Telemetry takes a locked snapshot of the analyzer output and sends `rt` at 20 Hz over UART0 at 921,600 bps. The panel forwards complete lines through `serial-bridge` and the authenticated HTTP SSE endpoint on port 80. The FFT processing cadence is independent of the UART frame interval.

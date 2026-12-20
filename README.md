@@ -26,8 +26,8 @@ Jacktor Audio is an industrial-grade audio amplifier ecosystem built on a tightl
 |                     AMPLIFIER ECU UNIT (ESP32)                          |
 |  - MCU        : ESP32-WROOM-32 (Xtensa Dual-Core @ 240 MHz)             |
 |  - Framework  : Pure Espressif ESP-IDF Native (FreeRTOS, C++17)         |
-|  - Core 0     : Continuous DMA ADC (44.1 kHz), 32-Band KissFFT Pipeline |
-|  - Core 1     : Safety State Machine, Thermal PWM, Relays, RTC, TM1637  |
+|  - Core 1     : Continuous DMA ADC (44.1 kHz), KissFFT analyzer        |
+|  - Core 0     : Safety State Machine, Thermal PWM, Relays, RTC, TM1637  |
 |  - Hardware   : TAS5805M / TAS5825M, SMPS Boost, ADS1115, DS18B20       |
 +-------------------------------------------------------------------------+
 ```
@@ -64,20 +64,21 @@ The Jacktor Audio platform is not a simple user-space application or audio wrapp
                                      |
 +-------------------------------------------------------------------------+
 | LAYER 1: BARE-METAL REAL-TIME EMBEDDED ECU (ESP32 FreeRTOS)             |
-| Core 0: 44.1 kHz DMA ADC + 32-Band KissFFT Pipeline                     |
-| Core 1: FSM Safety Engine, ADS1115 16-bit ADC, DS18B20 1-Wire ROM,      |
+| Core 1: 44.1 kHz DMA ADC + KissFFT analyzer                            |
+| Core 0: FSM Safety Engine, ADS1115 16-bit ADC, DS18B20 1-Wire ROM,      |
 |         DS3231 1 Hz SQW Hardware Colon Pacing, Thermal PWM Fan Control  |
 +-------------------------------------------------------------------------+
 ```
 
 ### 2.1 Layer 1: Bare-Metal Real-Time Embedded ECU (ESP32-WROOM-32)
-* **Deterministic Dual-Core Task Segregation**: Core 0 is strictly dedicated to audio signal processing, continuously acquiring analog audio samples via DMA-driven ADC (GPIO 34 and GPIO 39) at 44.1 kHz, feeding into a 32-band KissFFT pipeline with Hann windowing and peak decay estimation. Core 1 runs the supervisory safety state machine, communication handlers, thermal automation, and display pacing.
+* **Deterministic Dual-Core Task Segregation**: Core 1 is strictly dedicated to audio signal processing, continuously acquiring analog audio samples via DMA-driven ADC (GPIO 34 and GPIO 39) at 44.1 kHz, feeding into a 8/16/24/32/64-band KissFFT pipeline with Hann windowing and peak decay estimation. Core 0 runs the supervisory safety state machine, communication handlers, thermal automation, and display pacing.
+* **Bluetooth power**. The QCC5125 shares the ESP32 standby/logic supply. GPIO 4 enables the module and GPIO 5 indicates ready. Switching the 65 V SMPS does not switch the QCC rail. GPIO 23 reports LED activity for input classification.
 * **Multi-Sensor Bus Architectures**:
   - **I2C Bus**: Interfaces with an **ADS1115 16-bit 4-channel ADC** for continuous rail voltage telemetry (SMPS 65V rail, Standby rail, Logic 3.3V, and 5V rail) and an **RTC DS3231** high-precision temperature-compensated clock.
   - **1-Wire Bus (GPIO 27)**: Communicates with multi-drop **DS18B20 digital temperature sensors** mapped dynamically via unique 64-bit hardware ROM addresses to measure Stereo Amplifier, Subwoofer Amplifier, and SMPS power supply temperatures independently.
   - **Hardware SQW 1 Hz Colon Pacing**: Eliminates timer jitter by utilizing physical SQW square-wave interrupt pulses (GPIO 36) from the DS3231 RTC to drive the TM1637 7-segment display clock colon without software drift.
 * **Fail-Safe Hardware Protection**: Active over-temperature trip (OTP 85°C), under-voltage lockout (UVLO), DC offset fault detection, sequential soft-start SMPS relay control, and speaker disconnect muting.
-* **High-Speed Telemetry Link**: Continuous serialization of real-time audio FFT frames (`rt` at ~30 FPS) and hardware health telemetry (`hz1` at 1 FPS) across UART0 strictly at **921,600 bps**.
+* **High-Speed Telemetry Link**: Continuous serialization of real-time audio FFT frames (`rt` at 20 Hz) and hardware health telemetry (`hz1` at 1 FPS) across UART0 strictly at **921,600 bps**.
 
 ### 2.2 Layer 2: Kernel-Space Driver & Dynamic Memory Patching
 * **Freestanding KernelPatch Module (`usb-serial.kpm`)**: Because the vendor kernel lacks in-tree CP210x driver support, a freestanding C driver runs directly in kernel space via KernelPatch (APatch).
@@ -225,12 +226,12 @@ python3 tools/upload.py usb --upload-only
 ### Remote Panel Flash Procedure (Jacktor API)
 1. Discovers the Android panel dynamically on the local network (UDP beacon / subnet sweep via [`tools/discover.py`](tools/discover.py)).
 2. Authenticates with encrypted credentials stored in `tools/config/credentials.enc` (`JacktorApiClient`).
-3. Uploads `bootloader.bin`, `partitions.bin`, and `amplifier.bin` via HTTP POST (`action=upload_file`).
+3. Uploads `bootloader.bin`, `partitions.bin`, and `amplifier.bin` via HTTP POST (`action=upload_file`) with a shared random transaction ID. Use that same ID for the flash request.
 4. Executes real-time flash streaming via `action=flash_firmware`:
    - Jacktor API acquires exclusive port lock (`/data/local/tmp/jacktor_flashing.lock`).
    - Temporarily stops the `serial-bridge` daemon to free `/dev/ttyUSB0`.
    - Runs `esputil` strictly at **921,600 bps**, streaming byte-by-byte and percentage progress in real-time.
-   - Restarts `serial-bridge` and releases lock once flashing is complete.
+   - Releases the lock and restarts `serial-bridge`. The amplifier stays in standby until an explicit power command.
 
 ---
 
@@ -254,9 +255,9 @@ python3 tools/cmd.py /dev/ttyUSB0
 ```
 
 * **Header**: Real-time power state, input mode (Bluetooth/AUX/USB), rail voltages, heatsink temperature, fan status, and runtime counter.
-* **Telemetry Feed**: Continuous display of `rt` (~30 Hz) and `hz1` (~1 Hz) JSON data frames.
+* **Telemetry Feed**: Continuous display of `rt` (20 Hz) and `hz1` (~1 Hz) JSON data frames.
 * **Clean Segmented VU Meter**: Clear horizontal stereo LED bars (`■`) with independent Left vs Right channel styling without confusing vertical divider lines.
-* **FFT Analyzer**: Type `ana-page` to open the 16/32/64-band KissFFT Spectrum Analyzer overlay with stereo channel separation (active exclusively during runtime mode).
+* **FFT Analyzer**: Type `ana-page` to open the 8/16/24/32/64-band KissFFT Spectrum Analyzer overlay with stereo channel separation (active exclusively during runtime mode).
 * **High-Speed Jacktor API Streaming (`ApiSerialBridge`)**: Streams telemetry via HTTP SSE (`/cgi-bin/jacktor-api?action=stream`) over Port 80, eliminating serial port contention and allowing WebUI, Android apps, and developer consoles to stream telemetry simultaneously.
 * **Boot Logs**: Type `rtos-log` inside the console to switch to 115,200 bps and view raw ESP-IDF boot logs.
 

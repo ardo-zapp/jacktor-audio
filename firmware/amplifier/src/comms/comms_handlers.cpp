@@ -69,20 +69,19 @@ static void sendTempScanResult(const TempSensorScanResult& result) {
 }
 
 static TempSensorRole parseRoleStr(const char* s) {
-    if (!s) return TEMP_ROLE_CLASS_AB;
-    if (strstr(s, "ab") || strstr(s, "AB")) return TEMP_ROLE_CLASS_AB;
-    if (strstr(s, "d") || strstr(s, "D")) return TEMP_ROLE_CLASS_D;
-    if (strstr(s, "smps") || strstr(s, "SMPS")) return TEMP_ROLE_SMPS;
-    return TEMP_ROLE_CLASS_AB;
+    if (s && (equalsIgnoreCase(s, "ab") || equalsIgnoreCase(s, "stereo"))) return TEMP_ROLE_CLASS_AB;
+    if (s && (equalsIgnoreCase(s, "d") || equalsIgnoreCase(s, "sub"))) return TEMP_ROLE_CLASS_D;
+    if (s && equalsIgnoreCase(s, "smps")) return TEMP_ROLE_SMPS;
+    return TEMP_ROLE_COUNT;
 }
 
 static void executeTempAssign(const char* roleStr, const char* romHex) {
-    TempSensorRole role = parseRoleStr(roleStr);
-    uint64_t rom = 0;
-    if (romHex && romHex[0]) {
-        rom = strtoull(romHex, NULL, 16);
+    if (!romHex || strlen(romHex) != 16 || strspn(romHex, "0123456789abcdefABCDEF") != 16 ||
+        !sensorsAssignTempRom(parseRoleStr(roleStr), strtoull(romHex, nullptr, 16))) {
+        sendAckErr("temp_assign", "invalid_or_duplicate_rom");
+        return;
     }
-    sensorsAssignTempRom(role, rom);
+    sendAckOkBool("temp_assign", true, false);
     executeTempScan();
     forceTel = true;
 }
@@ -90,12 +89,17 @@ static void executeTempAssign(const char* roleStr, const char* romHex) {
 static void executeTempSwap(const char* r1Str, const char* r2Str) {
     TempSensorRole r1 = parseRoleStr(r1Str);
     TempSensorRole r2 = parseRoleStr(r2Str);
-    sensorsSwapTempRoles(r1, r2);
+    if (!sensorsSwapTempRoles(r1, r2)) {
+        sendAckErr("temp_swap", "invalid_roles");
+        return;
+    }
+    sendAckOkBool("temp_swap", true, false);
     executeTempScan();
     forceTel = true;
 }
 
 void handleShellCommand(const std::string& line) {
+    stateTakeStorageError();
     if (line.empty()) return;
     ledRxPulse();
 
@@ -127,11 +131,11 @@ void handleShellCommand(const std::string& line) {
     } else if (equalsIgnoreCase(line.c_str(), "qcc_reboot") || equalsIgnoreCase(line.c_str(), "qcc-reboot")) {
         gaiaSendCommand(CMD_DEVICE_RESET);
         debugSerial.println("QCC5125 Reboot Triggered");
-    } else if (line.rfind("pwr-on", 0) == 0 || line.rfind("pwr on", 0) == 0) {
+    } else if (line == "pwr-on" || line == "pwr on" || line == "pwr-on -b" || line == "pwr on -b" || line == "pwr-on --bypass" || line == "pwr on --bypass") {
         bool bypass = (line.find("--bypass") != std::string::npos || line.find(" -b") != std::string::npos);
         if (bypass) {
             powerSetRuntimeBypass(true);
-            debugSerial.println("Power ON (Optional Bluetooth Test Bypass)");
+            debugSerial.println("Power ON (Runtime Bypass)");
         } else {
             debugSerial.println("Power ON");
         }
@@ -322,9 +326,10 @@ void handleShellCommand(const std::string& line) {
 }
 
 void handleJsonLine(const std::string &line, uart_port_t srcPort) {
-  if (stateIsRebootPending()) return;
+  stateTakeStorageError();
+  if (stateIsRebootPending() || line.find('\0') != std::string::npos) return;
 
-  cJSON *doc = cJSON_Parse(line.c_str());
+  cJSON *doc = cJSON_ParseWithOpts(line.c_str(), nullptr, true);
   if (!doc) return; // Invalid JSON / noise ignored
 
   ledRxPulse(); // Valid JSON packet received!
@@ -359,7 +364,7 @@ void handleJsonLine(const std::string &line, uart_port_t srcPort) {
     };
 
     static const CommandHelpItem pwr_items[] = {
-      {"pwr-on", "pwr-on [--bypass|-b] : Turn main power ON (optional Bluetooth test bypass)"},
+      {"pwr-on", "pwr-on [--bypass|-b] : Turn main power ON (optional runtime bypass)"},
       {"pwr-off", "pwr-off : Turn main power OFF (Standby mode)"},
       {"audio-on", "audio-on / audio-relay-on : Enable amplifier audio output relay"},
       {"audio-off", "audio-off / audio-relay-off : Disable amplifier audio output relay (Mute)"},
@@ -480,47 +485,46 @@ void handleJsonLine(const std::string &line, uart_port_t srcPort) {
       {"fan", "Cooling fan & thermal management", fan_items, sizeof(fan_items)/sizeof(fan_items[0])},
       {"smps", "SMPS power supply protection & cutoff", smps_items, sizeof(smps_items)/sizeof(smps_items[0])},
       {"tone", "Buzzer tone & sound effects", tone_items, sizeof(tone_items)/sizeof(tone_items[0])},
-      {"gaia", "QCC Bluetooth & GAIA protocol controls", gaia_items, sizeof(gaia_items)/sizeof(gaia_items[0])},
+      {"gaia_1", "QCC Bluetooth & GAIA protocol controls", gaia_items + 0, 14},
+      {"gaia_2", "QCC Bluetooth & GAIA protocol controls", gaia_items + 14, 14},
+      {"gaia_3", "QCC Bluetooth & GAIA protocol controls", gaia_items + 28, 14},
+      {"gaia_4", "QCC Bluetooth & GAIA protocol controls", gaia_items + 42, 14},
+      {"gaia_5", "QCC Bluetooth & GAIA protocol controls", gaia_items + 56, 6},
       {"rtc", "Real-time clock management", rtc_items, sizeof(rtc_items)/sizeof(rtc_items[0])},
       {"system", "MCU system configuration & diagnostic commands", system_items, sizeof(system_items)/sizeof(system_items[0])}
     };
 
-    // 1. Send Amplifier's supported commands to USB (debugSerial) by direct streaming (zero-heap/zero-recursion)
-    if (takeUartTxMutex(pdMS_TO_TICKS(500))) {
-      debugSerial.print("{\"ver\":\"1\",\"type\":\"commands_list\",\"origin\":\"AMPLIFIER\",\"categories\":[");
-      for (size_t c = 0; c < sizeof(amp_categories)/sizeof(amp_categories[0]); c++) {
-        if (c > 0) debugSerial.print(",");
-        const CommandCategoryDef &catDef = amp_categories[c];
-        debugSerial.print("{\"name\":\"");
-        debugSerial.print(catDef.name);
-        debugSerial.print("\",\"desc\":\"");
-        debugSerial.print(catDef.desc);
-        debugSerial.print("\",\"items\":[");
-        for (size_t i = 0; i < catDef.count; i++) {
-          if (i > 0) debugSerial.print(",");
-          debugSerial.print("{\"cmd\":\"");
-          debugSerial.print(catDef.items[i].cmd);
-          debugSerial.print("\",\"desc\":\"");
-          debugSerial.print(catDef.items[i].desc);
-          debugSerial.print("\"}");
-        }
-        debugSerial.print("]}");
+    constexpr size_t total = sizeof(amp_categories)/sizeof(amp_categories[0]);
+    for (size_t index = 0; index < total; ++index) {
+      const auto& cat = amp_categories[index];
+      cJSON* frame = cJSON_CreateObject();
+      cJSON_AddStringToObject(frame, "ver", "1");
+      cJSON_AddStringToObject(frame, "type", "commands_list");
+      cJSON_AddStringToObject(frame, "origin", "AMPLIFIER");
+      cJSON_AddNumberToObject(frame, "index", index);
+      cJSON_AddNumberToObject(frame, "total", total);
+      auto categories = cJSON_AddArrayToObject(frame, "categories");
+      auto category = cJSON_CreateObject();
+      cJSON_AddItemToArray(categories, category);
+      cJSON_AddStringToObject(category, "name", cat.name);
+      cJSON_AddStringToObject(category, "desc", cat.desc);
+      auto items = cJSON_AddArrayToObject(category, "items");
+      auto commands = cJSON_AddArrayToObject(frame, "commands");
+      for (size_t i = 0; i < cat.count; ++i) {
+        auto entry = cJSON_CreateObject();
+        cJSON_AddItemToArray(items, entry);
+        cJSON_AddStringToObject(entry, "cmd", cat.items[i].cmd);
+        cJSON_AddStringToObject(entry, "desc", cat.items[i].desc);
+        cJSON_AddItemToArray(commands, cJSON_CreateString(cat.items[i].cmd));
       }
-      debugSerial.print("],\"commands\":[");
-      bool firstCmd = true;
-      for (size_t c = 0; c < sizeof(amp_categories)/sizeof(amp_categories[0]); c++) {
-        const CommandCategoryDef &catDef = amp_categories[c];
-        for (size_t i = 0; i < catDef.count; i++) {
-          if (!firstCmd) debugSerial.print(",");
-          firstCmd = false;
-          debugSerial.print("\"");
-          debugSerial.print(catDef.items[i].cmd);
-          debugSerial.print("\"");
-        }
+      if (!index) {
+        for (auto alias : {"audio-relay-on","audio-relay-off","spk-pwr-on","spk-pwr-off","beep","buzz","buzz-click","buzz-test","gain-l","gain-r","noise-l","noise-r"})
+          cJSON_AddItemToArray(commands, cJSON_CreateString(alias));
       }
-      debugSerial.print(",\"audio-relay-on\",\"audio-relay-off\",\"spk-pwr-on\",\"spk-pwr-off\",\"beep\",\"buzz\",\"buzz-click\",\"buzz-test\",\"gain-l\",\"gain-r\",\"noise-l\",\"noise-r\"");
-      debugSerial.println("]}");
-      giveUartTxMutex();
+      char lineBuf[2047];
+      if (cJSON_PrintPreallocated(frame, lineBuf, sizeof(lineBuf), false)) debugSerial.println(lineBuf);
+      else sendAckErr("get_commands", "frame_size");
+      cJSON_Delete(frame);
     }
 
     // 2. Forward get_commands request to Panel over UART2 (linkSerial) only if request didn't come from UART2
@@ -549,12 +553,17 @@ void handleJsonLine(const std::string &line, uart_port_t srcPort) {
 
   cJSON *cmd = cJSON_GetObjectItem(doc, "cmd");
   if (!cmd || !cJSON_IsObject(cmd)) {
+    sendAckErr("cmd", "invalid");
     cJSON_Delete(doc);
     return;
   }
 
   cJSON *item = NULL;
-  if ((item = cJSON_GetObjectItem(cmd, "power")) != NULL) handleCmdPower(item);
+  if ((item = cJSON_GetObjectItem(cmd, "power")) != NULL) {
+    cJSON *bItem = cJSON_GetObjectItem(cmd, "bypass");
+    if (!bItem) bItem = cJSON_GetObjectItem(cmd, "temp_bypass");
+    handleCmdPower(item, bItem && cJSON_IsTrue(bItem));
+  }
   if ((item = cJSON_GetObjectItem(cmd, "sleep_timer")) != NULL) handleCmdSleepTimer(item);
   if ((item = cJSON_GetObjectItem(cmd, "bt")) != NULL) handleCmdBt(item);
   if ((item = cJSON_GetObjectItem(cmd, "audio_relay")) != NULL) handleCmdAudioRelay(item);
@@ -565,6 +574,14 @@ void handleJsonLine(const std::string &line, uart_port_t srcPort) {
   if ((item = cJSON_GetObjectItem(cmd, "smps_bypass")) != NULL) handleCmdSmpsBypass(item);
   if ((item = cJSON_GetObjectItem(cmd, "smps_cut")) != NULL) handleCmdSmpsCut(item);
   if ((item = cJSON_GetObjectItem(cmd, "smps_rec")) != NULL) handleCmdSmpsRec(item);
+  if ((item = cJSON_GetObjectItem(cmd, "bt_off_min"))) {
+    if (!cJSON_IsNumber(item) || item->valuedouble < 0 || item->valuedouble > 71582 ||
+        item->valuedouble != item->valueint) sendAckErr("bt_off_min", "range");
+    else {
+      stateSetBtAutoOffMs(item->valueint * 60000UL);
+      sendAckOkInt("bt_off_min", item->valueint, true);
+    }
+  }
   if ((item = cJSON_GetObjectItem(cmd, "bt_autooff")) != NULL) handleCmdBtAutoOff(item);
   if ((item = cJSON_GetObjectItem(cmd, "auto_sense_en")) != NULL) handleCmdAutoSenseEn(item);
   if ((item = cJSON_GetObjectItem(cmd, "auto_sense_timeout")) != NULL) handleCmdAutoSenseTimeout(item);
@@ -609,14 +626,16 @@ void handleJsonLine(const std::string &line, uart_port_t srcPort) {
   if ((item = cJSON_GetObjectItem(cmd, "temp_assign")) != NULL) {
       cJSON *rItem = cJSON_GetObjectItem(item, "role");
       cJSON *mItem = cJSON_GetObjectItem(item, "rom");
-      if (rItem && mItem && rItem->valuestring && mItem->valuestring) {
+      if (!cJSON_IsString(rItem) || !cJSON_IsString(mItem)) sendAckErr("temp_assign", "invalid");
+      else {
           executeTempAssign(rItem->valuestring, mItem->valuestring);
       }
   }
   if ((item = cJSON_GetObjectItem(cmd, "temp_swap")) != NULL) {
       cJSON *r1Item = cJSON_GetObjectItem(item, "role1");
       cJSON *r2Item = cJSON_GetObjectItem(item, "role2");
-      if (r1Item && r2Item && r1Item->valuestring && r2Item->valuestring) {
+      if (!cJSON_IsString(r1Item) || !cJSON_IsString(r2Item)) sendAckErr("temp_swap", "invalid");
+      else {
           executeTempSwap(r1Item->valuestring, r2Item->valuestring);
       }
   }

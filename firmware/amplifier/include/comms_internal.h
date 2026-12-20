@@ -12,7 +12,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 
-bool takeUartTxMutex(TickType_t xTicksToWait = pdMS_TO_TICKS(100));
+bool takeUartTxMutex(TickType_t xTicksToWait = portMAX_DELAY);
 void giveUartTxMutex();
 
 class EspIdfUart {
@@ -20,48 +20,21 @@ private:
   uart_port_t _port;
 public:
   EspIdfUart(uart_port_t port) : _port(port) {}
-  void print(const char* s) {
-    if (s && *s) uart_write_bytes(_port, s, strlen(s));
-  }
-  void print(const std::string& s) {
-    if (!s.empty()) uart_write_bytes(_port, s.c_str(), s.length());
-  }
   void println(const char* s) {
-    if (s && *s) {
-      size_t len = strlen(s);
-      if (len < 510) {
-        char stackBuf[512];
-        memcpy(stackBuf, s, len);
-        stackBuf[len] = '\n';
-        stackBuf[len + 1] = '\0';
-        uart_write_bytes(_port, stackBuf, len + 1);
-      } else {
-        char* buf = (char*)malloc(len + 2);
-        if (buf) {
-          memcpy(buf, s, len);
-          buf[len] = '\n';
-          buf[len + 1] = '\0';
-          uart_write_bytes(_port, buf, len + 1);
-          free(buf);
-        } else {
-          uart_write_bytes(_port, s, len);
-          uart_write_bytes(_port, "\n", 1);
-        }
-      }
-    } else {
-      uart_write_bytes(_port, "\n", 1);
-    }
+    if (!takeUartTxMutex()) return;
+    if (s && *s) uart_write_bytes(_port, s, strlen(s));
+    uart_write_bytes(_port, "\n", 1);
+    giveUartTxMutex();
   }
-  void println(const std::string& s) {
-    print(s + "\n");
-  }
+  void println(const std::string& s) { println(s.c_str()); }
   void printf(const char* format, ...) {
     char buf[256];
     va_list args;
     va_start(args, format);
     vsnprintf(buf, sizeof(buf), format, args);
     va_end(args);
-    print(buf);
+    buf[strcspn(buf, "\r\n")] = 0;
+    println(buf);
   }
 };
 
@@ -69,6 +42,7 @@ extern EspIdfUart linkSerial;
 extern EspIdfUart debugSerial;
 extern uint32_t lastRxBlink;
 extern uint32_t lastTxBlink;
+extern uint32_t rxOverflows;
 extern bool otaReady;
 extern bool forceTel;
 

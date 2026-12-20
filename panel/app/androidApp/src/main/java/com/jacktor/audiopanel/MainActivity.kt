@@ -211,7 +211,7 @@ class MainActivity : ComponentActivity() {
                 // Auto-return from Black Terminal Fragment to Main Dashboard a few seconds after PASS (or FAIL)
                 LaunchedEffect(setupState.isActive, setupState.overallStatus) {
                     val delayTarget = prefs.getInt("terminal_pass_delay_sec", 3).coerceIn(1, 15)
-                    if (setupState.isActive && setupState.overallStatus == "PASS") {
+                    if (setupState.isActive && setupState.overallStatus in listOf("PASS", "WARN")) {
                         for (sec in delayTarget downTo 1) {
                             passCountdownSec = sec
                             delay(1000L)
@@ -299,13 +299,19 @@ class MainActivity : ComponentActivity() {
                                         } else {
                                             repository.dismissSetupTerminal()
                                         }
-                                        connMgr.sendCommand(TelemetryParser.buildPowerCommand(targetOn))
+                                        val delivery = connMgr.sendCommand(TelemetryParser.buildPowerCommand(targetOn))
+                                        CoroutineScope(Dispatchers.Main).launch {
+                                            if (!delivery.await()) repository.dismissSetupTerminal()
+                                        }
                                     }
                                     "pwr_bypass" -> {
                                         if (prefs.getBoolean("show_boot_terminal", true)) {
                                             repository.startPowerOnTerminal("Power-On Bypass Command (pwr-on --bypass) Sent — Initializing...")
                                         }
-                                        connMgr.sendCommand(TelemetryParser.buildPowerCommand(true, bypass = true))
+                                        val delivery = connMgr.sendCommand(TelemetryParser.buildPowerCommand(true, bypass = true))
+                                        CoroutineScope(Dispatchers.Main).launch {
+                                            if (!delivery.await()) repository.dismissSetupTerminal()
+                                        }
                                     }
                                     "setchannel" -> {
                                         connMgr.sendCommand(TelemetryParser.buildMediaCommand(action, valParam))

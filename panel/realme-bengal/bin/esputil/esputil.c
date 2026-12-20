@@ -449,7 +449,19 @@ static void chip_detect(struct ctx *ctx) {
 static bool chip_connect(struct ctx *ctx) {
   int i, j;
   for (j = 0; j < 8; j++) {
-    reset_to_bootloader(ctx->fd);
+    if (j < 4) {
+      // Switch EN and IO0 in one CP210x request to avoid USB scheduling skew.
+      set_dtr_rts(ctx->fd, false, false);
+      sleep_ms(50);
+      set_dtr_rts(ctx->fd, false, true);
+      sleep_ms(120);
+      set_dtr_rts(ctx->fd, true, false);
+      sleep_ms(100);
+      set_dtr_rts(ctx->fd, false, false);
+      sleep_ms(80);
+    } else {
+      reset_to_bootloader(ctx->fd);
+    }
     flushio(ctx->fd);
     for (i = 0; i < 10; i++) {
       uint8_t data[36] = {7, 7, 0x12, 0x20};     // SYNC command
@@ -699,7 +711,7 @@ static int has_suffix(const char *word, const char *suffix) {
 static void flashbin(struct ctx *ctx, uint16_t flash_params,
                      uint32_t flash_offset, const char *path) {
   FILE *fp = fopen(path, "rb");
-  int i, n, size, seq = 0;
+  int i, n, size, seq = 0, total_read = 0;
   uint32_t block_size = 4096, hs = 16, encrypted = 0, cs, tmp;
   uint8_t buf[16 + 4096];  // First 16 bytes are for serial cmd
 
@@ -730,6 +742,8 @@ static void flashbin(struct ctx *ctx, uint16_t flash_params,
 
   // Read from file into a buffer, but skip initial 16 bytes
   while ((n = fread(buf + hs, 1, block_size, fp)) > 0) {
+    if (n > size - total_read) fail("File grew during flash\n");
+    total_read += n;
     int oft = ftell(fp);
     for (i = 0; i < 100; i++) putchar('\b');
     printf("Writing %s, %d/%d bytes @ 0x%x (%d%%)", path, n, size,
@@ -765,6 +779,7 @@ static void flashbin(struct ctx *ctx, uint16_t flash_params,
   }
 
   for (i = 0; i < 100; i++) printf("\b \b");
+  if (ferror(fp) || total_read != size) fail("Incomplete flash input: %s\n", path);
   printf("Written %s, %d bytes @ %#x\n", path, size, flash_offset);
   fclose(fp);
 }

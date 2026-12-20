@@ -71,6 +71,13 @@ def get_local_subnets():
 
 def verify_jacktor_ip(ip: str, timeout: float = 0.5) -> bool:
     """Verifies that the target IP is indeed the Jacktor Audio Panel."""
+    import ipaddress
+    try:
+        address = ipaddress.IPv4Address(ip)
+    except ValueError:
+        return False
+    if address.is_loopback or address.is_unspecified or address.is_multicast or address.is_reserved:
+        return False
     # Method 1: Check native Jacktor API
     url = f"http://{ip}/cgi-bin/jacktor-api?action=status"
     try:
@@ -214,9 +221,7 @@ def discover_jacktor_panel(interactive: bool = True) -> str:
                     set_cached_ip(manual_ip)
                     return manual_ip
                 else:
-                    print(f"[WARN] IP {manual_ip} dimasukkan (belum terverifikasi response API).")
-                    set_cached_ip(manual_ip)
-                    return manual_ip
+                    print("[WARN] Invalid or unverified panel address.")
         except (KeyboardInterrupt, EOFError):
             print("\nDibatalkan.")
             sys.exit(0)

@@ -1,3 +1,4 @@
+#include "status_lock.h"
 #include "comms_telemetry.h"
 #include "comms_internal.h"
 #include "config.h"
@@ -13,11 +14,11 @@
 #include <cmath>
 #include <vector>
 
-static std::string encodeBase64(const uint8_t* data, size_t len) {
+static const char* encodeBase64(const uint8_t* data, size_t len) {
     static const char* b64_table = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    std::string out;
-    out.reserve(((len + 2) / 3) * 4);
-
+    static thread_local char out[89];
+    if (len > 64) return "";
+    size_t pos = 0;
     for (size_t i = 0; i < len; i += 3) {
         uint32_t octet_a = i < len ? data[i] : 0;
         uint32_t octet_b = i + 1 < len ? data[i + 1] : 0;
@@ -25,11 +26,12 @@ static std::string encodeBase64(const uint8_t* data, size_t len) {
 
         uint32_t triple = (octet_a << 0x10) + (octet_b << 0x08) + octet_c;
 
-        out.push_back(b64_table[(triple >> 3 * 6) & 0x3F]);
-        out.push_back(b64_table[(triple >> 2 * 6) & 0x3F]);
-        out.push_back(i + 1 < len ? b64_table[(triple >> 1 * 6) & 0x3F] : '=');
-        out.push_back(i + 2 < len ? b64_table[(triple >> 0 * 6) & 0x3F] : '=');
+        out[pos++] = b64_table[(triple >> 3 * 6) & 0x3F];
+        out[pos++] = b64_table[(triple >> 2 * 6) & 0x3F];
+        out[pos++] = i + 1 < len ? b64_table[(triple >> 1 * 6) & 0x3F] : '=';
+        out[pos++] = i + 2 < len ? b64_table[(triple >> 0 * 6) & 0x3F] : '=';
     }
+    out[pos] = 0;
     return out;
 }
 
@@ -54,7 +56,8 @@ static void writeNvsSnapshot(cJSON *root) {
   cJSON_AddNumberToObject(nv, "fan_mode", static_cast<uint8_t>(mode));
   cJSON_AddStringToObject(nv, "fan_mode_str", fanModeToStr(mode));
   cJSON_AddNumberToObject(nv, "fan_duty", (mode == FanMode::AUTO) ? powerHwGetFanDuty() : stateGetFanCustomDuty());
-  cJSON_AddBoolToObject(nv, "audio_relay", powerGetAudioRelay());
+  cJSON_AddBoolToObject(nv, "audio_relay_available", false);
+  cJSON_AddNullToObject(nv, "audio_relay");
   cJSON_AddBoolToObject(nv, "spk_pwr", stateSpeakerPowerOn());
   cJSON_AddBoolToObject(nv, "bt_en", stateBtEnabled());
   cJSON_AddNumberToObject(nv, "bt_off_min", stateBtAutoOffMs() / 60000UL);
@@ -120,6 +123,7 @@ static void writeWarnings(cJSON *arr) {
 }
 
 static void writeAnalyzer(cJSON *data) {
+  std::unique_lock<std::recursive_mutex> snapshot(analyzerMutex);
   const char *mode = analyzerGetMode();
   uint8_t bandsLen = analyzerGetBandsLen();
   uint8_t vu = analyzerGetVu();
@@ -154,11 +158,12 @@ static void writeBuzzer(cJSON *data) {
 }
 
 static void writeBluetooth(cJSON *data) {
+  StatusGuard guard(gaiaMutex);
   cJSON *btObj = cJSON_CreateObject();
   cJSON_AddItemToObject(data, "bt", btObj);
   bool qccPwr = powerHwReadBtReady();
   bool sppConn = gaiaIsConnected();
-  bool isPwrOn = powerIsOn();
+  bool isPwrOn = powerGetBtPowerOnMs() != 0;
   bool powerInjected = (!isPwrOn && qccPwr);
   const char* btStatusStr = !qccPwr ? "off" : (sppConn ? "active" : "ready");
 
@@ -175,6 +180,7 @@ static void writeBluetooth(cJSON *data) {
 }
 
 static void writeLinkRealtime(cJSON *link, uint32_t now) {
+  cJSON_AddNumberToObject(link, "rx_overflows", rxOverflows);
   const uint32_t rxAge = (lastRxBlink == 0) ? 0 : (now - lastRxBlink);
   const uint32_t txAge = (lastTxBlink == 0) ? 0 : (now - lastTxBlink);
   cJSON_AddBoolToObject(link, "alive", (lastRxBlink != 0) && (rxAge < 3000U));
@@ -207,9 +213,13 @@ void sendRealtimeTelemetry(uint32_t now) {
   cJSON_AddBoolToObject(rt, "spk_fault", powerSpkProtectFault());
   cJSON_AddBoolToObject(rt, "bt_en", powerBtEnabled());
   cJSON_AddBoolToObject(rt, "qcc_pwr", powerHwReadBtReady());
-  cJSON_AddBoolToObject(rt, "spp_connected", gaiaIsConnected());
-  cJSON_AddNumberToObject(rt, "bt_rssi", (powerIsOn() && gaiaIsConnected()) ? (int)gaiaGetLastRssi() : 0);
-  cJSON_AddStringToObject(rt, "bt_status", !powerHwReadBtReady() ? "off" : (gaiaIsConnected() ? "active" : "ready"));
+  {
+    StatusGuard guard(gaiaMutex);
+    const bool connected = gaiaIsConnected();
+    cJSON_AddBoolToObject(rt, "spp_connected", connected);
+    cJSON_AddNumberToObject(rt, "bt_rssi", connected ? gaiaGetLastRssi() : 0);
+    cJSON_AddStringToObject(rt, "bt_status", !powerHwReadBtReady() ? "off" : (connected ? "active" : "ready"));
+  }
   cJSON_AddBoolToObject(rt, "qcc_fault", powerQccProtectFault());
   cJSON_AddNumberToObject(rt, "v_stby", roundf(getVoltageStandby() * 10.0f) / 10.0f);
   cJSON_AddNumberToObject(rt, "v_smps", roundf(getVoltageInstant() * 10.0f) / 10.0f);
@@ -218,6 +228,7 @@ void sendRealtimeTelemetry(uint32_t now) {
   setFloatOrNull(rt, "heat_d", roundf(sensorsGetTempClassD() * 10.0f) / 10.0f);
   setFloatOrNull(rt, "heat_smps", roundf(sensorsGetTempSmps() * 10.0f) / 10.0f);
 
+  std::unique_lock<std::recursive_mutex> snapshot(analyzerMutex);
   const char *mode = analyzerGetMode();
   uint8_t bandsLen = analyzerGetBandsLen();
   cJSON_AddStringToObject(rt, "mode", mode ? mode : "off");
@@ -252,11 +263,12 @@ void sendRealtimeTelemetry(uint32_t now) {
     const uint8_t *bandsL = analyzerGetBandsL();
     const uint8_t *bandsR = analyzerGetBandsR();
     const uint8_t *bands = analyzerGetBands();
-    if (bandsL) cJSON_AddStringToObject(rt, "bands_l_b64", encodeBase64(bandsL, bandsLen).c_str());
-    if (bandsR) cJSON_AddStringToObject(rt, "bands_r_b64", encodeBase64(bandsR, bandsLen).c_str());
-    if (bands) cJSON_AddStringToObject(rt, "bands_b64", encodeBase64(bands, bandsLen).c_str());
+    if (bandsL) cJSON_AddStringToObject(rt, "bands_l_b64", encodeBase64(bandsL, bandsLen));
+    if (bandsR) cJSON_AddStringToObject(rt, "bands_r_b64", encodeBase64(bandsR, bandsLen));
+    if (bands) cJSON_AddStringToObject(rt, "bands_b64", encodeBase64(bands, bandsLen));
   }
 
+  snapshot.unlock();
   cJSON *link = cJSON_CreateObject();
   cJSON_AddItemToObject(rt, "link", link);
   writeLinkRealtime(link, now);
@@ -301,6 +313,7 @@ void sendAnalyzerSnapshot(const char *evt) {
   cJSON *data = cJSON_CreateObject();
   cJSON_AddItemToObject(root, "data", data);
 
+  std::unique_lock<std::recursive_mutex> snapshot(analyzerMutex);
   const char *mode = analyzerGetMode();
   cJSON_AddStringToObject(data, "mode", mode ? mode : "off");
   uint8_t bandsLen = analyzerGetBandsLen();
@@ -329,10 +342,11 @@ void sendAnalyzerSnapshot(const char *evt) {
     const uint8_t *bandsL = analyzerGetBandsL();
     const uint8_t *bandsR = analyzerGetBandsR();
     const uint8_t *bands = analyzerGetBands();
-    if (bandsL) cJSON_AddStringToObject(data, "bands_l_b64", encodeBase64(bandsL, bandsLen).c_str());
-    if (bandsR) cJSON_AddStringToObject(data, "bands_r_b64", encodeBase64(bandsR, bandsLen).c_str());
-    if (bands) cJSON_AddStringToObject(data, "bands_b64", encodeBase64(bands, bandsLen).c_str());
+    if (bandsL) cJSON_AddStringToObject(data, "bands_l_b64", encodeBase64(bandsL, bandsLen));
+    if (bandsR) cJSON_AddStringToObject(data, "bands_r_b64", encodeBase64(bandsR, bandsLen));
+    if (bands) cJSON_AddStringToObject(data, "bands_b64", encodeBase64(bands, bandsLen));
   }
+  snapshot.unlock();
   sendTelemetry(root);
 }
 
@@ -377,6 +391,9 @@ void sendSlowTelemetry(uint32_t now) {
   cJSON_AddNumberToObject(data, "v_esp", roundf(getVoltageEsp32() * 10.0f) / 10.0f);
 
   setFloatOrNull(data, "heat_c", roundf(getHeatsinkC() * 10.0f) / 10.0f);
+  setFloatOrNull(data, "heat_ab", roundf(sensorsGetTempClassAB() * 10.0f) / 10.0f);
+  setFloatOrNull(data, "heat_d", roundf(sensorsGetTempClassD() * 10.0f) / 10.0f);
+  setFloatOrNull(data, "heat_smps", roundf(sensorsGetTempSmps() * 10.0f) / 10.0f);
   setFloatOrNull(data, "rtc_c", roundf(sensorsGetRtcTempC() * 10.0f) / 10.0f);
 
   cJSON *thermal = cJSON_CreateObject();

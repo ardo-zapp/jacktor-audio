@@ -44,6 +44,7 @@ private val TermAmber = Color(0xFFFFD600)
 private val TermRed = Color(0xFFFF1744)
 private val TermDim = Color(0xFF6E8074)
 private val TermText = Color(0xFFD8F3DC)
+private const val TOTAL_SETUP_STEPS = 5
 
 @Composable
 fun SetupTerminalFragment(
@@ -118,7 +119,7 @@ fun SetupTerminalFragment(
                 }
 
                 Text(
-                    text = "[ STEP ${setupState.currentStep.coerceIn(0, 6)} / 6 ]",
+                    text = "[ STEP ${setupState.currentStep.coerceIn(0, TOTAL_SETUP_STEPS)} / $TOTAL_SETUP_STEPS ]",
                     color = TermText,
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.Bold,
@@ -143,9 +144,9 @@ fun SetupTerminalFragment(
             }
 
             // ASCII Progress Bar Row
-            val stepClamped = setupState.currentStep.coerceIn(0, 6)
-            val filledBars = if (setupState.overallStatus == "PASS") 24 else (stepClamped * 4)
-            val emptyBars = (24 - filledBars).coerceAtLeast(0)
+            val stepClamped = setupState.currentStep.coerceIn(0, TOTAL_SETUP_STEPS)
+            val filledBars = if (setupState.overallStatus == "PASS") 25 else (stepClamped * 5)
+            val emptyBars = (25 - filledBars).coerceAtLeast(0)
             val asciiBar = "█".repeat(filledBars) + "░".repeat(emptyBars)
 
             Row(
@@ -215,15 +216,24 @@ fun SetupTerminalFragment(
                 }
 
                 item {
-                    val promptSymbol = if (cursorVisible) "█" else " "
                     val promptText = when (setupState.overallStatus) {
-                        "PASS" -> ">>> [ PASS ] SYSTEM READY — LAUNCHING MAIN DASHBOARD IN ${countdownSeconds}s... $promptSymbol"
-                        "FAIL" -> ">>> [ FAIL ] HARDWARE SELF-TEST ABORTED — PROTECTION ENGAGED $promptSymbol"
-                        else -> ">>> executing step ${setupState.currentStep}/6... $promptSymbol"
+                        "WARN" -> ">>> RUNNING WITH BYPASS WARNINGS... "
+                        "PASS" -> ">>> [ PASS ] SYSTEM READY — LAUNCHING MAIN DASHBOARD IN ${countdownSeconds}s... "
+                        "FAIL" -> ">>> [ FAIL ] HARDWARE SELF-TEST ABORTED — PROTECTION ENGAGED "
+                        else -> ">>> executing step ${setupState.currentStep.coerceIn(0, TOTAL_SETUP_STEPS)}/$TOTAL_SETUP_STEPS... "
                     }
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = promptText,
+                        text = androidx.compose.ui.text.buildAnnotatedString {
+                            append(promptText)
+                            append("█")
+                            addStyle(
+                                androidx.compose.ui.text.SpanStyle(
+                                    color = if (cursorVisible) statusColor else androidx.compose.ui.graphics.Color.Transparent
+                                ), length - 1, length
+                            )
+                        },
+                        lineHeight = 16.sp,
                         color = statusColor,
                         fontFamily = FontFamily.Monospace,
                         fontWeight = FontWeight.Bold,
@@ -247,6 +257,7 @@ fun SetupTerminalFragment(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 val footerMsg = when (setupState.overallStatus) {
+                    "WARN" -> "STATUS: Bypass active. Returning in $countdownSeconds s."
                     "PASS" -> "STATUS: Self-Test PASS. Automatically returning to main launcher screen (${countdownSeconds}s)..."
                     "FAIL" -> "STATUS: Self-Test FAIL. Inspect hardware fault logs above."
                     else -> "STATUS: Running power-on sequence & Bluetooth GAIA SPP initialization..."

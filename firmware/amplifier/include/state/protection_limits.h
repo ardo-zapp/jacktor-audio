@@ -10,7 +10,7 @@ struct Range {
 
 inline constexpr Range smpsCut{45.0f, 64.0f};
 inline constexpr Range smpsRecovery{46.0f, 65.0f};
-inline constexpr Range smpsOvervoltage{66.0f, 70.0f};
+inline constexpr Range smpsOvervoltage{60.0f, 85.0f};
 inline constexpr Range standbyOvervoltage{12.5f, 14.5f};
 inline constexpr Range standbyLow{2.0f, 4.3f};
 inline constexpr Range standbyOffset{-0.5f, 0.5f};

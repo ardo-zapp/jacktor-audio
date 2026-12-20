@@ -205,32 +205,13 @@ static uint16_t applyVolume(uint16_t duty) {
   return (uint16_t)scaled;
 }
 
-static esp_timer_handle_t buzzerStepTimer = NULL;
-
 static void buzzerOff();
 static void startStep();
 
-static void IRAM_ATTR buzzerStepTimerCallback(void *arg) {
-  if (!config.enabled || !current) {
-    buzzerOff();
-    current = nullptr;
-    return;
-  }
-  stepIndex++;
-  if (stepIndex < current->count) {
-    startStep();
-  } else {
-    buzzerOff();
-    current = nullptr;
-  }
-}
-
 static void buzzerOff() {
-  if (buzzerStepTimer) {
-    esp_timer_stop(buzzerStepTimer);
-  }
   ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_1, 0);
   ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_1);
+  ledc_stop(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_1, 0);
 }
 
 static bool toneAllowed(const BuzzPatternDef *pat, uint32_t now) {
@@ -246,6 +227,7 @@ static void setBuzzerTone(uint32_t freqHz, uint16_t duty) {
   if (freqHz == 0 || duty == 0) {
     ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_1, 0);
     ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_1);
+    ledc_stop(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_1, 0);
     return;
   }
   ledc_set_freq(LEDC_LOW_SPEED_MODE, LEDC_TIMER_1, freqHz);
@@ -268,26 +250,10 @@ static void startStep() {
     uint16_t duty = applyVolume(step.duty);
     setBuzzerTone(step.freqHz, duty);
   }
-
-  if (buzzerStepTimer && step.durationMs > 0) {
-    esp_timer_stop(buzzerStepTimer);
-    esp_timer_start_once(buzzerStepTimer, (uint64_t)step.durationMs * 1000ULL);
-  }
 }
 
 void buzzerInit() {
   ensurePrefsLoaded();
-
-  if (!buzzerStepTimer) {
-    esp_timer_create_args_t timer_args = {
-      .callback = &buzzerStepTimerCallback,
-      .arg = NULL,
-      .dispatch_method = ESP_TIMER_TASK,
-      .name = "buzzer_step",
-      .skip_unhandled_events = true
-    };
-    esp_timer_create(&timer_args, &buzzerStepTimer);
-  }
 
   // Configure LEDC Timer for Buzzer
   ledc_timer_config_t ledc_timer = {};
@@ -429,6 +395,10 @@ void buzzerCustom(uint32_t freqHz, uint16_t duty, uint16_t msDur) {
 
 void buzzTick(uint32_t now) {
   if (!config.enabled) {
+    if (current) {
+      current = nullptr;
+      customActive = false;
+    }
     buzzerOff();
     return;
   }
@@ -436,8 +406,19 @@ void buzzTick(uint32_t now) {
   if (!current) return;
 
   if (stepIndex >= current->count) {
-    buzzerOff();
     current = nullptr;
+    buzzerOff();
+    return;
+  }
+
+  if ((int32_t)(now - stepEndMs) >= 0) {
+    stepIndex++;
+    if (stepIndex < current->count) {
+      startStep();
+    } else {
+      current = nullptr;
+      buzzerOff();
+    }
   }
 }
 

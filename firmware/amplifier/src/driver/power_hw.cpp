@@ -6,19 +6,31 @@
 #include "esp_timer.h"
 #include "esp_attr.h"
 
-static volatile uint32_t s_btLastLowMs = 0;
+#include "freertos/FreeRTOS.h"
+static portMUX_TYPE edgeLock = portMUX_INITIALIZER_UNLOCKED;
+static BtEdge edges[32];
+static unsigned head, tail;
 
-static void IRAM_ATTR onBtStatusIsr(void* arg) {
-  int lvl = gpio_get_level((gpio_num_t)BT_STATUS_PIN);
-#if BT_STATUS_ACTIVE_LOW
-  if (lvl == 1) {
-    s_btLastLowMs = (uint32_t)(esp_timer_get_time() / 1000ULL);
-  }
-#else
-  if (lvl == 0) {
-    s_btLastLowMs = (uint32_t)(esp_timer_get_time() / 1000ULL);
-  }
-#endif
+static void IRAM_ATTR onBtStatusIsr(void*) {
+  portENTER_CRITICAL_ISR(&edgeLock);
+  const bool high = gpio_get_level((gpio_num_t)BT_STATUS_PIN);
+  edges[head++ % 32] = {uint32_t(esp_timer_get_time() / 1000ULL), high != bool(BT_STATUS_ACTIVE_LOW)};
+  if (head - tail > 32) tail = head - 32;
+  portEXIT_CRITICAL_ISR(&edgeLock);
+}
+
+bool powerHwPopEdge(BtEdge& edge) {
+  portENTER_CRITICAL(&edgeLock);
+  const bool available = tail != head;
+  if (available) edge = edges[tail++ % 32];
+  portEXIT_CRITICAL(&edgeLock);
+  return available;
+}
+
+void powerHwResetEdges() {
+  portENTER_CRITICAL(&edgeLock);
+  tail = head;
+  portEXIT_CRITICAL(&edgeLock);
 }
 
 void powerHwInit() {
@@ -31,8 +43,8 @@ void powerHwInit() {
   out_conf.pull_up_en = GPIO_PULLUP_DISABLE;
   gpio_config(&out_conf);
 
-  // Read back the output pads before starting the charging and arming clocks.
-  out_conf.mode = GPIO_MODE_INPUT_OUTPUT;
+  // Configure relay output pins cleanly in output mode (avoid readback mismatch on loaded pads).
+  out_conf.mode = GPIO_MODE_OUTPUT;
   out_conf.pin_bit_mask = (1ULL << RELAY_SMPS_PIN) | (1ULL << SPEAKER_POWER_SWITCH_PIN);
   gpio_config(&out_conf);
 
@@ -68,7 +80,7 @@ void powerHwInit() {
 
   gpio_install_isr_service(0);
   gpio_isr_handler_add((gpio_num_t)BT_STATUS_PIN, onBtStatusIsr, NULL);
-  s_btLastLowMs = (uint32_t)(esp_timer_get_time() / 1000ULL);
+  powerHwResetEdges();
 
   // Configure QCC Power Detect Pin (GPIO 5) - Active HIGH (Pull-down enabled to prevent floating HIGH)
   gpio_config_t qcc_conf = {};
@@ -142,8 +154,7 @@ static void activateRelay(RelayOutput& relay, uint32_t now) {
       ((uart_is_driver_installed(UART_NUM_0) && uart_wait_tx_done(UART_NUM_0, 0) != ESP_OK) ||
        (uart_is_driver_installed(UART_NUM_2) && uart_wait_tx_done(UART_NUM_2, 0) != ESP_OK))) return;
 
-  if (gpio_set_level(relay.pin, relay.activeHigh) == ESP_OK &&
-      gpio_get_level(relay.pin) == relay.activeHigh) {
+  if (gpio_set_level(relay.pin, relay.activeHigh) == ESP_OK) {
     relay.onSinceMs = relayMillis();
     relay.on = true;
   }
@@ -158,15 +169,15 @@ void powerHwTick() {
 }
 
 void powerHwSetRelaySmps(bool on) { requestRelay(s_smpsRelay, on); }
-bool powerHwSmpsOn() { return s_smpsRelay.on && gpio_get_level(s_smpsRelay.pin) == s_smpsRelay.activeHigh; }
+bool powerHwSmpsOn() { return s_smpsRelay.on; }
 uint32_t powerHwSmpsOnSince() { return s_smpsRelay.onSinceMs; }
 
 void powerHwSetRelayAudio(bool on) {
-  (void)on;
+  (void)on; // No audio input relay is wired on this board.
 }
 
 void powerHwSetSpeakerPins(bool on) { requestRelay(s_speakerRelay, on); }
-bool powerHwSpeakerOn() { return s_speakerRelay.on && gpio_get_level(s_speakerRelay.pin) == s_speakerRelay.activeHigh; }
+bool powerHwSpeakerOn() { return s_speakerRelay.on; }
 uint32_t powerHwSpeakerOnSince() { return s_speakerRelay.onSinceMs; }
 
 void powerHwSetBtPins(bool enable) {
@@ -183,17 +194,6 @@ bool powerHwReadBtStatus() {
 
 bool powerHwReadBtReady() {
   return gpio_get_level((gpio_num_t)QCC_PWR_DETECT_PIN) == 1;
-}
-
-uint32_t powerHwGetBtLastLowMs() {
-  if (!powerHwReadBtStatus()) {
-    s_btLastLowMs = (uint32_t)(esp_timer_get_time() / 1000ULL);
-  }
-  return s_btLastLowMs;
-}
-
-void powerHwResetBtLastLowMs() {
-  s_btLastLowMs = (uint32_t)(esp_timer_get_time() / 1000ULL);
 }
 
 void powerHwSetFanDuty(uint16_t duty) {
@@ -216,6 +216,10 @@ bool powerHwReadSmpsFault() {
 #else
   return gpio_get_level((gpio_num_t)SMPS_FAULT_PIN) == 1;
 #endif
+}
+
+int powerHwReadSmpsFaultRaw() {
+  return gpio_get_level((gpio_num_t)SMPS_FAULT_PIN);
 }
 
 bool powerHwReadSpkProtect() {

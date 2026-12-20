@@ -66,7 +66,8 @@ void     stateSetEqPreset(uint8_t p);
 
 // -------- DS18B20 Multi-Sensor ROM Mapping (NVS Persisted) --------
 uint64_t stateGetTempRom(uint8_t role);
-void     stateSetTempRom(uint8_t role, uint64_t rom);
+int stateSetTempRom(uint8_t role, uint64_t rom, int swapWith = -1);
+int stateTakeStorageError();
 
 // -------- Live Tuning Parameters --------
 float    statePidKp();

@@ -9,7 +9,7 @@ void handleShellCommand(const std::string &cmd);
 void handleAnalyzerJson(cJSON *obj);
 void handleCmdTone(cJSON *item);
 
-void handleCmdPower(cJSON *item);
+void handleCmdPower(cJSON *item, bool cmdBypass = false);
 void handleCmdSleepTimer(cJSON *item);
 void handleCmdBt(cJSON *item);
 void handleCmdAudioRelay(cJSON *item);

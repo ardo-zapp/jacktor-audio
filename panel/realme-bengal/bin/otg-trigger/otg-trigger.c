@@ -24,11 +24,15 @@ static const char *VBUS_VOLTAGE = "/sys/class/power_supply/usb/voltage_now";
 static const char *EXTCON_STATE = "/sys/class/extcon/extcon1/state";
 static const char *GADGET_UDC = "/config/usb_gadget/g1/UDC";
 
+static int write_failed;
 static void write_file(const char *path, const char *value) {
-    int fd = open(path, O_WRONLY | O_TRUNC);
-    if (fd >= 0) {
-        write(fd, value, strlen(value));
-        close(fd);
+    int fd = open(path, O_WRONLY | O_TRUNC | O_CREAT, 0600);
+    if (!*value) value = "\n";
+    int ok = fd >= 0 && write(fd, value, strlen(value)) == (ssize_t)strlen(value);
+    if (fd >= 0 && close(fd)) ok = 0;
+    if (!ok) {
+        perror(path);
+        write_failed = 1;
     }
 }
 
@@ -194,5 +198,5 @@ int main(int argc, char *argv[]) {
         print_usage(argv[0]);
         return 1;
     }
-    return 0;
+    return write_failed;
 }

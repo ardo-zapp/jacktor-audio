@@ -1,3 +1,4 @@
+#include "esp_log.h"
 #include "power_hw.h"
 #include "main.h"
 #include "config.h"
@@ -135,6 +136,7 @@ static const char* powerReasonToStr(PowerChangeReason reason) {
     case PowerChangeReason::Button:       return "button";
     case PowerChangeReason::Command:      return "command";
     case PowerChangeReason::SmpsFaultDetect:     return "smps_fault";
+    case PowerChangeReason::SystemFault:  return "system_fault";
     case PowerChangeReason::FactoryReset: return "factory_reset";
     default:                              return "unknown";
   }
@@ -156,7 +158,6 @@ static void onPowerStateChanged(PowerState prev, PowerState now, PowerChangeReas
   }
 
   if (now == PowerState::On) {
-    powerSmpsStartSoftstart(SMPS_SOFTSTART_MS);
     bootTonePlayed = false;
     standbyBuzzStopped = false;
 
@@ -189,8 +190,10 @@ static void onPowerStateChanged(PowerState prev, PowerState now, PowerChangeReas
 static void playFactoryResetTone() {
   for (int i = 0; i < 2; ++i) {
     buzzerCustom(1200, BUZZER_DUTY_STRONG, 140);
-    delay(200);
-    buzzTick(millis());
+    for (int t = 0; t < 200; t += 10) {
+      delay(10);
+      buzzTick(millis());
+    }
   }
   buzzStop();
 }
@@ -226,6 +229,7 @@ volatile int g_appTickStage = 0;
 volatile uint32_t g_lastTickActiveMs = 0;
 
 void appInit() {
+  esp_log_set_vprintf([](const char*, va_list) -> int { return 0; });
   // ESP-IDF initializes the hardware brownout detector before app_main.
   ensureMainRelayOffRaw();
   ensureSpeakerPinsOffRaw();
@@ -411,6 +415,7 @@ void appTick() {
     if (!lastStandbyState) {
       ensureMainRelayOffRaw();
       ensureSpeakerPinsOffRaw();
+      ensureBtPinsOffRaw();
       if (powerSmpsHwFaultLatched() || powerSmpsTripLatched()) {
          LOGF("[MAIN] powerStandby=true, but Terminal standby is shielded due to latched error\n");
       } else {

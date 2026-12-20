@@ -171,6 +171,8 @@
         let sseReconnectTimer = null;
         let isSseConnected = false;
         let lastSsePacketTime = 0;
+        let fallbackDelay = 1000;
+        const freshStream = () => Date.now() - lastSsePacketTime < 4000;
 
         // --- REAL-TIME SERIAL TELEMETRY STREAM (SSE) ---
         function startTelemetryStream() {
@@ -182,19 +184,17 @@
             try {
                 telemetryEventSource = new EventSource(sseUrl);
 
-                telemetryEventSource.onopen = function() {
-                    isSseConnected = true;
-                    lastSsePacketTime = Date.now();
-                    setLiveStatus(true);
-                    consecutiveFailures = 0;
-                };
-
+                const source = telemetryEventSource;
                 telemetryEventSource.onmessage = function(event) {
-                    if (!event.data) return;
-                    lastSsePacketTime = Date.now();
-                    isSseConnected = true;
+                    if (!event.data || source !== telemetryEventSource) return;
                     try {
                         const packet = JSON.parse(event.data);
+                        if (!packet || typeof packet !== 'object' || Array.isArray(packet) || packet.error) return;
+                        if (packet.rt || packet.hz1) {
+                            lastSsePacketTime = Date.now();
+                            isSseConnected = true;
+                            fallbackDelay = 1000;
+                        }
                         handleStreamPacket(packet);
                     } catch (e) {
                         console.warn("[SSE] Parse error:", e);
@@ -202,6 +202,8 @@
                 };
 
                 telemetryEventSource.onerror = function(err) {
+                    if (source !== telemetryEventSource) return;
+                    source.close();
                     isSseConnected = false;
                     if (!sseReconnectTimer && isPollingActive) {
                         sseReconnectTimer = setTimeout(() => {
@@ -235,8 +237,20 @@
             setLiveStatus(true);
             consecutiveFailures = 0;
 
-            if (packet.changed && packet.changed === 'power') {
-                lastAmpState.rt.pwr = !!packet.value;
+            if (packet.type === 'ack' || packet.changed) {
+                if (packet.ok !== true) {
+                    showToast(packet.reason || packet.error || "Command rejected", "error");
+                    if (packet.changed === "power" || packet.key === "power") {
+                        isPowerTransitioning = false;
+                        targetPowerState = null;
+                        clearTimeout(powerTransitionTimer);
+                    }
+                    updateAmpTelemetryUI({});
+                    return;
+                }
+                if (packet.changed === "power" && typeof packet.value === "boolean") {
+                    lastAmpState.rt.pwr = packet.value;
+                }
             }
 
             if (packet.type === 'temp_scan_result') {
@@ -251,10 +265,9 @@
             if (!isPollingActive) return;
             await fetchStatus();
             if (isPollingActive) {
-                // When SSE stream is healthy and active, poll system stats every 3500ms;
-                // If SSE is inactive or disconnected, poll more frequently (every 1200ms) as fallback.
-                const interval = (isSseConnected && (Date.now() - lastSsePacketTime < 5000)) ? 3500 : 1200;
-                if (isPollingActive && (!isSseConnected || (Date.now() - lastSsePacketTime > 6000))) {
+                const interval = 3500;
+                if (!freshStream() && !sseReconnectTimer &&
+                    (!telemetryEventSource || telemetryEventSource.readyState !== EventSource.CONNECTING)) {
                     startTelemetryStream();
                 }
                 pollTimer = setTimeout(pollLoop, interval);
@@ -2032,7 +2045,7 @@ async function applyFixedRate(val) {
             }
 
             // 10. Amplifier Telemetry Sync
-            if (data.amp_telemetry) {
+            if (data.amp_telemetry && !freshStream()) {
                 try {
                     updateAmpTelemetryUI(data.amp_telemetry);
                 } catch (eAmp) {
@@ -2570,7 +2583,7 @@ ${output.trim()}`;
             if (!currentlyOn) {
                 // Standby -> Power ON (Berkedip Biru)
                 const isBypass = document.getElementById('switch-amp-pwr-bypass')?.checked;
-                const cmd = isBypass ? 'pwr-on --bypass' : 'pwr-on';
+                const cmd = JSON.stringify({type: 'cmd', cmd: {power: {state: true, bypass: !!isBypass}}});
 
                 isPowerTransitioning = true;
                 targetPowerState = true;
@@ -2591,7 +2604,7 @@ ${output.trim()}`;
                     pwrDescLabel.innerText = isId ? "Menjalankan self-test hardware & softstart SMPS..." : "Running hardware self-test & SMPS softstart...";
                 }
 
-                await sendAmpCmd(cmd);
+                if (!await sendAmpCmd(cmd)) return resetPendingPower();
 
                 if (powerTransitionTimer) clearTimeout(powerTransitionTimer);
                 powerTransitionTimer = setTimeout(() => {
@@ -2624,7 +2637,7 @@ ${output.trim()}`;
                     pwrDescLabel.innerText = isId ? "Menonaktifkan relay SMPS & speaker..." : "Disabling SMPS relay & speaker rails...";
                 }
 
-                await sendAmpCmd('pwr-off');
+                if (!await sendAmpCmd(JSON.stringify({type: 'cmd', cmd: {power: false}}))) return resetPendingPower();
 
                 if (powerTransitionTimer) clearTimeout(powerTransitionTimer);
                 powerTransitionTimer = setTimeout(() => {
@@ -2639,14 +2652,21 @@ ${output.trim()}`;
             }
         }
 
+        function resetPendingPower() {
+            isPowerTransitioning = false;
+            targetPowerState = null;
+            clearTimeout(powerTransitionTimer);
+            updateAmpTelemetryUI({});
+        }
+
         async function sendAmpCmd(cmd) {
             const isId = (currentLang === 'id');
             showToast(isId ? `Mengirim: ${cmd}...` : `Sending: ${cmd}...`, 'loading', 600);
             try {
                 const res = await getApiData(`amp_cmd&cmd=${encodeURIComponent(cmd)}`, 2000);
-                if (res && res.success) {
+                if (res?.success && (!res.ack || res.ack.ok === true)) {
                     showToast(isId ? `Perintah terkirim: ${cmd}` : `Command sent: ${cmd}`, 'success', 1500);
-                    if (res.response && typeof res.response === 'string') {
+                    if (!freshStream() && res.response && typeof res.response === 'string') {
                         const lines = res.response.split('\n');
                         for (const line of lines) {
                             const trimmed = line.trim();
@@ -2660,12 +2680,14 @@ ${output.trim()}`;
                     if (!isSseConnected) {
                         setTimeout(fetchStatus, 300);
                     }
+                    return true;
                 } else {
                     showToast("Error: " + (res && res.error ? res.error : "Failed"), 'error', 3500);
                 }
             } catch (err) {
                 showToast("Error: " + err.message, 'error', 3500);
             }
+            return false;
         }
 
         async function sendAmpJson(obj) {
@@ -2674,30 +2696,11 @@ ${output.trim()}`;
 
         function setAmpSleepTimer(min) {
             const val = (min !== undefined) ? min : (parseInt(document.getElementById('amp-sleep-min')?.value) || 0);
-            sendAmpCmd(`sleep ${val}`);
-            document.querySelectorAll('.btn-sleep-chip').forEach(btn => {
-                btn.classList.toggle('active', parseInt(btn.dataset.min) === parseInt(val));
-            });
-            const badge = document.getElementById('amp-sleep-countdown-badge');
-            if (badge) {
-                badge.innerText = val > 0 ? `${val}m Active` : 'OFF';
-                badge.className = val > 0 ? 'badge active-green' : 'badge';
-            }
-            showToast(val > 0 ? `Sleep timer set to ${val} minutes` : 'Sleep timer disabled (OFF)', 'success', 2000);
+            sendAmpJson({type: "cmd", cmd: {sleep_timer: val}});
         }
 
         function setAmpBtAutoOff(min) {
-            const ms = min * 60000;
-            sendAmpCmd('{"type":"cmd","cmd":{"bt_autooff":' + ms + '}}');
-            document.querySelectorAll('.btn-bt-chip').forEach(btn => {
-                btn.classList.toggle('active', parseInt(btn.dataset.min) === parseInt(min));
-            });
-            const badge = document.getElementById('amp-bt-autooff-badge');
-            if (badge) {
-                badge.innerText = min > 0 ? `${min}m` : 'NEVER';
-                badge.className = min > 0 ? 'badge active-cyan' : 'badge';
-            }
-            showToast(min > 0 ? `Bluetooth auto-off timer set to ${min}m` : 'Bluetooth auto-off disabled', 'success', 2000);
+            sendAmpJson({type: "cmd", cmd: {bt_off_min: Number(min)}});
         }
 
         function setAmpSmpsCutoff() {
@@ -2713,11 +2716,6 @@ ${output.trim()}`;
 
         function setAmpAutoSense(en) {
             sendAmpCmd('{"type":"cmd","cmd":{"auto_sense_en":' + (en ? 'true' : 'false') + '}}');
-            const btnOn = document.getElementById('btn-auto-sense-on');
-            const btnOff = document.getElementById('btn-auto-sense-off');
-            if (btnOn) btnOn.classList.toggle('active', en);
-            if (btnOff) btnOff.classList.toggle('active', !en);
-            showToast(`Signal Auto-Sense ${en ? 'Enabled' : 'Disabled'}`, 'info');
         }
 
         function setAmpPidSetpoint(val) {
@@ -2730,11 +2728,6 @@ ${output.trim()}`;
 
         function setAmpBuzzer(en) {
             sendAmpCmd('{"type":"cmd","cmd":{"buzz_enabled":' + (en ? 'true' : 'false') + '}}');
-            const btnOn = document.getElementById('btn-buzz-on');
-            const btnOff = document.getElementById('btn-buzz-off');
-            if (btnOn) btnOn.classList.toggle('active', en);
-            if (btnOff) btnOff.classList.toggle('active', !en);
-            showToast(`Piezo Buzzer ${en ? 'Enabled' : 'Muted'}`, 'info');
         }
 
         function setAmpBuzzerVol(val) {
@@ -2743,11 +2736,6 @@ ${output.trim()}`;
 
         function setAmpBtnLock(lock) {
             sendAmpCmd('{"type":"cmd","cmd":{"btn_lock":' + (lock ? 'true' : 'false') + '}}');
-            const btnOn = document.getElementById('btn-lock-on');
-            const btnOff = document.getElementById('btn-lock-off');
-            if (btnOn) btnOn.classList.toggle('active', lock);
-            if (btnOff) btnOff.classList.toggle('active', !lock);
-            showToast(`Front Panel Buttons ${lock ? 'Locked' : 'Unlocked'}`, 'info');
         }
 
         function syncRtcClock() {
@@ -2887,6 +2875,7 @@ ${output.trim()}`;
             if (!cleanRom) return;
             const label = getTempRoleLabel(role);
             showToast(isId ? `Menetapkan 0x${cleanRom} sebagai sensor ${label}...` : `Assigning 0x${cleanRom} to ${label}...`, 'loading');
+            if (role === "subwoofer") role = "sub";
             await sendAmpCmd(`temp-assign ${role} ${cleanRom}`);
             setTimeout(scanTempSensors, 450);
         }
@@ -2896,6 +2885,8 @@ ${output.trim()}`;
             const l1 = getTempRoleLabel(role1);
             const l2 = getTempRoleLabel(role2);
             showToast(isId ? `Menukar fungsi sensor ${l1} ↔ ${l2}...` : `Swapping sensor roles ${l1} ↔ ${l2}...`, 'loading');
+            if (role1 === "subwoofer") role1 = "sub";
+            if (role2 === "subwoofer") role2 = "sub";
             await sendAmpCmd(`temp-swap ${role1} ${role2}`);
             setTimeout(scanTempSensors, 450);
         }
@@ -3455,7 +3446,7 @@ ${output.trim()}`;
                 // 1. Power State & Hero Badges
                 const isPowerOn = (rt.pwr !== undefined) ? !!rt.pwr : !!(hz.states && hz.states.on);
                 const isSpkOn = (rt.spk_pwr !== undefined) ? !!rt.spk_pwr : !!(hz.nvs && hz.nvs.spk_pwr);
-                const isBtOn = (rt.bt_en !== undefined) ? !!rt.bt_en : (hz.inputs ? !!hz.inputs.bt : !!(hz.nvs && hz.nvs.bt_en));
+                const isBtOn = !!(hz.nvs?.bt_en ?? rt.bt_en);
 
                 // Check transition resolution from telemetry
                 if (isPowerTransitioning) {
@@ -4195,18 +4186,17 @@ ${output.trim()}`;
 
             const runFrame = async () => {
                 if (currentView !== 'analyzer') return;
-                // If SSE stream is active and healthy, it streams packets directly at 30 FPS.
-                // Only poll HTTP amp_telemetry as fallback if SSE is disconnected.
-                if (!isSseConnected || (Date.now() - lastSsePacketTime > 3000)) {
+                if (!freshStream()) {
+                    fallbackDelay = Math.min(15000, fallbackDelay * 2);
                     try {
                         const data = await getApiData('amp_telemetry', 1500);
-                        if (data && data.telemetry) {
+                        if (data && data.telemetry && !freshStream()) {
                             updateAmpTelemetryUI(data.telemetry);
                         }
                     } catch (e) {}
                 }
                 if (currentView === 'analyzer') {
-                    analyzerTimer = setTimeout(runFrame, 100);
+                    analyzerTimer = setTimeout(runFrame, freshStream() ? 1000 : fallbackDelay);
                 }
             };
             runFrame();

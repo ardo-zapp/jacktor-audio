@@ -1,3 +1,6 @@
+#include <sys/wait.h>
+#include <sys/file.h>
+#include <errno.h>
 // Jacktor Audio Framework - Safe 24-bit Audio Calibration & Signal Generator
 // Generates and plays test tones (sine, sweep) via tinyplay
 
@@ -26,7 +29,8 @@
 #define TINYPLAY "/system/bin/tinyplay"
 #define BUSYBOX MODDIR "/system/bin/busybox"
 
-static volatile int g_running = 1;
+static volatile sig_atomic_t g_running = 1, child_pid;
+#define PLAYER_PID MODDIR "/config/test-player.pid"
 static char g_wav_tmp[256];
 static int g_card = 1;
 static int g_prev_vol = -1;
@@ -50,8 +54,8 @@ static void cleanup_and_restore(void) {
 
 static void signal_handler(int sig) {
     g_running = 0;
-    cleanup_and_restore();
-    _exit(0);
+    if (child_pid > 0) kill(child_pid, SIGTERM);
+    (void)sig;
 }
 
 static int detect_card(void) {
@@ -244,9 +248,26 @@ static void write_log_sweep(int fd, int duration, int amplitude) {
 }
 
 static int play_wav(const char *wav_file) {
-    char cmd[512];
-    snprintf(cmd, sizeof(cmd), "%s %s -D %d -d 0 -p 2048 -n 4", TINYPLAY, wav_file, g_card);
-    return system(cmd);
+    int fd = open(PLAYER_PID, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (fd < 0) return -1;
+    if (flock(fd, LOCK_EX | LOCK_NB) || !g_running) { close(fd); return -1; }
+    char card[16];
+    snprintf(card, sizeof(card), "%d", g_card);
+    pid_t pid = fork();
+    if (!pid) {
+        execl(TINYPLAY, TINYPLAY, wav_file, "-D", card, "-d", "0", "-p", "2048", "-n", "4", (char*)NULL);
+        _exit(127);
+    }
+    int status = -1;
+    if (pid > 0) {
+        child_pid = pid;
+        if (ftruncate(fd, 0) || dprintf(fd, "%d\n", pid) < 0 || !g_running) kill(pid, SIGTERM);
+        while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+        child_pid = 0;
+        ftruncate(fd, 0);
+    }
+    close(fd);
+    return status;
 }
 
 static void print_usage(const char *prog) {
@@ -271,8 +292,15 @@ int main(int argc, char *argv[]) {
     // Parse arguments
     if (argc > 1 && (strcmp(argv[1], "stop") == 0 || strcmp(argv[1], "kill") == 0)) {
         printf("[*] Stopping active audio test streams...\n");
-        system("pkill -f tinyplay 2>/dev/null");
-        system("rm -f /data/local/tmp/jacktor_tone_*.wav /data/local/tmp/cycle*.raw /data/local/tmp/block*.raw 2>/dev/null");
+        FILE *fp = fopen(PLAYER_PID, "r");
+        int pid;
+        if (fp && flock(fileno(fp), LOCK_EX | LOCK_NB) && errno == EWOULDBLOCK &&
+            fscanf(fp, "%d", &pid) == 1 && pid > 1) {
+            char proc[64], path[256] = {0};
+            snprintf(proc, sizeof(proc), "/proc/%d/exe", pid);
+            if (readlink(proc, path, sizeof(path)-1) > 0 && !strcmp(path, TINYPLAY)) kill(pid, SIGTERM);
+        }
+        if (fp) fclose(fp);
         if (access(API_SCRIPT, X_OK) == 0) {
             char cmd[256];
             snprintf(cmd, sizeof(cmd), "REQUEST_METHOD= QUERY_STRING= sh %s set_gain >/dev/null 2>&1", API_SCRIPT);
