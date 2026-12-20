@@ -14,7 +14,7 @@
 #define JACKTOR_DEFAULT_PTY_LINK     "/dev/ttyESP"
 #define JACKTOR_DEFAULT_BAUD         921600
 #define JACKTOR_DEFAULT_UNIX_SOCK    "/data/local/tmp/jacktor_telemetry.sock"
-#define JACKTOR_MODULE_DIR           "/data/adb/modules/jacktor-audio-framework"
+#define JACKTOR_MODULE_DIR           "/data/adb/modules/jacktor-audio-framework-universal"
 #define JACKTOR_CONF_DIR             JACKTOR_MODULE_DIR "/config"
 #define JACKTOR_AUTH_CONF            JACKTOR_CONF_DIR "/auth.conf"
 #define JACKTOR_SSH_AUTH_CONF        "/data/adb/ssh/auth.conf"

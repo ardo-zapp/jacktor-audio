@@ -1,6 +1,6 @@
 # Jacktor Audio Framework - Native Android System Binaries (`panel/universal/bin/`)
 
-Source code for all vendor-neutral ARM64 Musl command-line utilities and background daemons deployed to generic rooted Android devices (`APatch / AAPatch / KernelSU / Magisk`). Shared default ports, paths, and credentials are defined in [`jacktor_defaults.h`](jacktor_defaults.h). Compiled binaries are installed into `../modul/jacktor-audio-framework/system/bin/` and synchronized via `tools/sync_module.py --target universal`.
+Each utility has its own source directory and Makefile. The Makefiles use the bundled [AArch64 Musl toolchain](../../../tools/aarch64-linux-musl-cross/) and install into the sibling [module overlay](../modul/jacktor-audio-framework/system/bin/). Review [jacktor_defaults.h](jacktor_defaults.h) when changing paths or ports.
 
 ---
 
@@ -16,8 +16,8 @@ Source code for all vendor-neutral ARM64 Musl command-line utilities and backgro
 | **`jacktor-api`** | **First-Party** (Ardo Zapp) | **GPL-3.0-or-later** | [`jacktor-api/`](jacktor-api/) | Native High-Speed API Service & CGI Engine — direct POSIX kernel/sysfs reader and native TCP bridge socket client (installed as `/system/bin/jacktor-api` and symlinked to `webroot/cgi-bin/jacktor-api`). |
 | **`jacktor-motd`** | **First-Party** (Ardo Zapp) | **GPL-3.0-or-later** | [`jacktor-motd/`](jacktor-motd/) | SSH Login Banner & Telemetry Generator — displays ASCII branding, 2-column hardware telemetry, and service statuses. |
 | **`otg-trigger`** | **First-Party** (Ardo Zapp) | **GPL-3.0-or-later** | [`otg-trigger/`](otg-trigger/) | USB OTG State Controller — manages `host`, `device`, and `auto` modes with PMIC/extcon ID-pin detection. |
-| **`serial-bridge`** | **First-Party** (Ardo Zapp) | **GPL-3.0-or-later** | [`serial-bridge/`](serial-bridge/) | Serial Telemetry Bridge Daemon — manages `socat` multi-client TCP (Port 7777) & PTY (`/dev/ttyESP`) multiplexing for `/dev/ttyUSB0`. |
-| **`socat`** | **Ported** (Gerhard Rieger / Ardo Zapp) | **GPL-2.0-only** | [`socat/`](socat/) | Multipurpose Relay — ported to AArch64 Musl Static by Ardo Zapp (Upstream: Gerhard Rieger - [`dest-unreach.org`](http://www.dest-unreach.org/socat/)). Underlying bi-directional byte stream relay invoked by `serial-bridge`. |
+| **`serial-bridge`** | **First-Party** (Ardo Zapp) | **GPL-3.0-or-later** | [`serial-bridge/`](serial-bridge/) | Serial Telemetry Bridge Daemon — implements multi-client TCP (Port 7777) & PTY (`/dev/ttyESP`) multiplexing for `/dev/ttyUSB0`. |
+| **`socat`** | **Ported** (Gerhard Rieger / Ardo Zapp) | **GPL-2.0-only** | [`socat/`](socat/) | Multipurpose Relay — ported to AArch64 Musl Static by Ardo Zapp (Upstream: Gerhard Rieger - [`dest-unreach.org`](http://www.dest-unreach.org/socat/)). Standalone relay utility. |
 
 ---
 
@@ -34,23 +34,27 @@ STRIP = $(CROSS_COMPILE)strip
 CFLAGS = -O2 -Wall -Wextra -static -pie -D_GNU_SOURCE
 ```
 
-### Build & Install All Binaries to Module
-```bash
-cd panel/universal/bin
-for dir in */; do
-    make -C "$dir" clean all install
-done
-```
-*(Running `make install` strips the binary, copies it to `../modul/jacktor-audio-framework/system/bin/`, sets `0755` permissions, and cleans intermediate build artifacts from the source directory).*
+### Build and install into the local module tree
 
-### Sync Updated Binaries to Android Panel
+From the repository root, use a subshell so subsequent commands still run at the repository root.
+
 ```bash
-python3 tools/sync_module.py
+(
+    set -e
+    cd panel/universal/bin
+    for dir in */; do
+        make -C "$dir" clean
+        make -C "$dir" all
+        make -C "$dir" install
+    done
+)
 ```
+
+Alternatively, use `python3 tools/build.py --target universal --bin-only`. See [deployment](../README.md#build-and-deployment) for the module ID and sync commands.
 
 ---
 
 ## 3. Licensing & Open-Source Compliance Notice
 
 - **Custom & Adapted Utilities (`amp-status`, `aplay`, `audio-test`, `clear`, `esputil`, `jacktor-api`, `jacktor-motd`, `otg-trigger`, `serial-bridge`)**: Authored and adapted by **Ardo Zapp** for the Jacktor Audio Framework and licensed under **[GNU GPLv3 (GPL-3.0-or-later)](../../../LICENSE)**. (Note: `esputil` is adapted from the original codebase by Cesanta Software Limited / Sergey Lyubka [`cpq/esputil`](https://github.com/cpq/esputil) under the permissive terms of the MIT License; the adaptation is licensed under GPL-3.0-or-later).
-- **Ported Open-Source Utility (`socat`)**: Originally authored by **Gerhard Rieger and contributors** ([`dest-unreach.org`](http://www.dest-unreach.org/socat/)), licensed under the **GNU General Public License v2.0 (GPL-2.0-only)**. Ported, configured, and compiled for standalone AArch64 Musl static target on Android by **Ardo Zapp**. In full compliance with GPL v2.0 Section 3, the complete corresponding Linux/Android C source code and custom `Makefile` used to build the bundled `system/bin/socat` binary are maintained in [`socat/`](socat/). Note that `serial-bridge` invokes `socat` as a separate user-space executable via `fork()`/`exec()` and does not link against `socat` libraries.
+- **Ported Open-Source Utility (`socat`)**: Originally authored by **Gerhard Rieger and contributors** ([`dest-unreach.org`](http://www.dest-unreach.org/socat/)), licensed under the **GNU General Public License v2.0 (GPL-2.0-only)**. Ported, configured, and compiled for standalone AArch64 Musl static target on Android by **Ardo Zapp**. In full compliance with GPL v2.0 Section 3, the complete corresponding Linux/Android C source code and custom `Makefile` used to build the bundled `system/bin/socat` binary are maintained in [`socat/`](socat/). The serial daemon implements its own multiplexing loop.

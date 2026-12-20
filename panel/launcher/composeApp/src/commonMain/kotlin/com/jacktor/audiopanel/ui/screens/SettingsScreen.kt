@@ -19,6 +19,9 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -46,6 +49,7 @@ import com.jacktor.audiopanel.utils.formatDecimal
 fun SettingsScreen(
     ctx: PlatformContext,
     nvs: NvsSettings,
+    nvsReady: Boolean,
     apiBaseUrl: String,
     onUpdateApiBaseUrl: (String) -> Unit,
     onSaveNvs: (String, Any) -> Unit,
@@ -55,6 +59,9 @@ fun SettingsScreen(
 ) {
     val currentLang by LanguageController.currentLanguage
     val dict = PanelStrings.current(currentLang)
+    val scope = rememberCoroutineScope()
+    var password by remember(apiBaseUrl) { mutableStateOf("") }
+    var loginResult by remember(apiBaseUrl) { mutableStateOf("") }
     var urlInput by remember(apiBaseUrl) { mutableStateOf(apiBaseUrl) }
     var buzzVol by remember(nvs.buzzVolume) { mutableFloatStateOf(nvs.buzzVolume.toFloat()) }
     var fanDuty by remember(nvs.fanDuty) { mutableFloatStateOf((nvs.fanDuty / 10.23f).coerceIn(0f, 100f)) }
@@ -99,6 +106,22 @@ fun SettingsScreen(
                     Text("APPLY", fontFamily = JetBrainsMono, fontSize = 11.sp)
                 }
             }
+            OutlinedTextField(
+                value = password, onValueChange = { password = it }, singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                label = { Text("Panel password") }
+            )
+            Button(enabled = password.isNotEmpty() && urlInput == apiBaseUrl, onClick = {
+                scope.launch {
+                    val ok = runCatching {
+                        ctx.sessionStore.login(ctx.httpClient, apiBaseUrl, AppConfig.DEFAULT_USERNAME, password)
+                    }.getOrDefault(false)
+                    password = ""
+                    loginResult = if (ok) "Signed in" else "Login failed"
+                    if (ok && ctx.storage.getString("api_base_url", AppConfig.DEFAULT_API_BASE_URL) == apiBaseUrl) onUpdateApiBaseUrl(apiBaseUrl)
+                }
+            }) { Text("SIGN IN") }
+            if (loginResult.isNotBlank()) Text(loginResult)
         }
 
         // Language
@@ -116,6 +139,10 @@ fun SettingsScreen(
 
         // Hardware NVS Controls (Single Source of Truth)
         SettingsCard("HARDWARE NVS CONTROLS") {
+            if (!nvsReady) {
+                Text("Waiting for amplifier settings", color = Color.White)
+                return@SettingsCard
+            }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text("Speaker Output", color = Color.White, fontFamily = JetBrainsMono, fontSize = 11.5.sp)
                 Switch(checked = nvs.spkPwr, onCheckedChange = { onSaveNvs("spk_pwr", it) })
@@ -135,8 +162,18 @@ fun SettingsScreen(
                 onValueChangeFinished = { onSaveNvs("buzz_vol", buzzVol.toInt()) },
                 valueRange = 0f..100f
             )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (mode in listOf("auto", "custom")) {
+                    FilterChip(
+                        selected = nvs.fanModeStr == mode,
+                        onClick = { onSaveNvs("fan_mode", mode) },
+                        label = { Text(mode.uppercase()) }
+                    )
+                }
+            }
             Text("Fan Duty (${nvs.fanModeStr.uppercase()}): ${formatDecimal(fanDuty, 0)}%", color = IndustrialPrimary, fontFamily = JetBrainsMono, fontSize = 11.sp)
             Slider(
+                enabled = nvs.fanModeStr == "custom",
                 value = fanDuty,
                 onValueChange = { fanDuty = it },
                 onValueChangeFinished = { onSaveNvs("fan_duty", (fanDuty * 10.23f).toInt().coerceIn(0, 1023)) },

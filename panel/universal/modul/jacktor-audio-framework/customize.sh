@@ -67,26 +67,34 @@ chmod 600 "$MODPATH/config/auth.conf" 2>/dev/null
 
 # 5. Conditional GKI usb-serial.kpm Check (never force-load on kernels with native ttyUSB)
 has_native_usb_serial() {
-    for node in /dev/ttyUSB*; do [ -e "$node" ] && return 0; done
-    [ -r /proc/tty/drivers ] && grep -qiE "usbserial|ttyUSB" /proc/tty/drivers 2>/dev/null && return 0
-    [ -d /sys/bus/usb-serial ] || [ -d /sys/module/usbserial ] && return 0
-    for drv in ch341 cp210x ftdi_sio pl2303; do [ -d "/sys/bus/usb/drivers/$drv" ] && return 0; done
-    if [ -r /proc/config.gz ] && command -v zgrep >/dev/null 2>&1; then
-        zgrep -qE "^CONFIG_USB_SERIAL(=y|=m)" /proc/config.gz 2>/dev/null && return 0
+    # A generic usbserial core or an unrelated ttyUSB driver cannot bind CP210x.
+    if [ -d /sys/bus/usb/drivers/cp210x ] || [ -d /sys/module/cp210x ]; then
+        echo cp210x
+        return 0
+    fi
+    for node in /sys/class/tty/ttyUSB*/device/driver; do
+        case "$(readlink "$node" 2>/dev/null)" in
+            */cp210x|*/usb-serial-gki) echo cp210x; return 0 ;;
+        esac
+    done
+    if [ -r /proc/config.gz ] && command -v zgrep >/dev/null 2>&1 &&
+       zgrep -q '^CONFIG_USB_SERIAL_CP210X=y$' /proc/config.gz 2>/dev/null; then
+        echo built-in-cp210x
+        return 0
     fi
     return 1
 }
 
-if has_native_usb_serial; then
+if has_native_usb_serial >/dev/null; then
     ui_print "- Native /dev/ttyUSB* support detected; SKIPPING usb-serial.kpm."
 else
     KVER_MAJMIN="$(echo "$KREL" | sed -E 's/^([0-9]+\.[0-9]+).*/\1/')"
     KPM_SRC="$MODPATH/kpm/gki-${KVER_MAJMIN}/usb-serial.kpm"
     if [ -d /data/adb/ap ] && { [ "$ARCH" = "aarch64" ] || [ "$ARCH" = "arm64" ]; } && [ -f "$KPM_SRC" ]; then
         ui_print "- Installing matching GKI KPM for kernel ${KVER_MAJMIN}..."
-        mkdir -p /data/adb/ap/kpm/usb-serial
-        cp -f "$KPM_SRC" /data/adb/ap/kpm/usb-serial/usb-serial.kpm
-        chmod 644 /data/adb/ap/kpm/usb-serial/usb-serial.kpm
+        mkdir -p /data/adb/ap/kpm/usb-serial-gki
+        cp -f "$KPM_SRC" /data/adb/ap/kpm/usb-serial-gki/usb-serial-gki.kpm
+        chmod 644 /data/adb/ap/kpm/usb-serial-gki/usb-serial-gki.kpm
     else
         ui_print "- No native /dev/ttyUSB* and no matching GKI KPM for ${KVER_MAJMIN}."
         ui_print "- Safe skip (no crash). Build GKI KPM or use panel/bridge/ (Non-Root)."

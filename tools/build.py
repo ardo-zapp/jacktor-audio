@@ -160,10 +160,10 @@ def build_kpm(project_root: Path, build_dir: Path, clean: bool = False) -> Path:
     return out_kpm
 
 
-def build_native_binaries(project_root: Path, build_dir: Path, clean: bool = False, target_name: str = None) -> list:
-    bin_base_dir = project_root / "panel" / "realme-bengal" / "bin"
-    mod_bin_dir = project_root / "panel" / "realme-bengal" / "modul" / "jacktor-audio-framework" / "system" / "bin"
-    cgi_dir = project_root / "panel" / "realme-bengal" / "modul" / "jacktor-audio-framework" / "webroot" / "cgi-bin"
+def build_native_binaries(project_root: Path, build_dir: Path, clean: bool = False, target_name: str = None, profile: str = "realme-bengal") -> list:
+    bin_base_dir = project_root / "panel" / profile / "bin"
+    mod_bin_dir = project_root / "panel" / profile / "modul" / "jacktor-audio-framework" / "system" / "bin"
+    cgi_dir = project_root / "panel" / profile / "modul" / "jacktor-audio-framework" / "webroot" / "cgi-bin"
 
     mod_bin_dir.mkdir(parents=True, exist_ok=True)
     cgi_dir.mkdir(parents=True, exist_ok=True)
@@ -286,8 +286,8 @@ def build_firmware(project_root: Path, build_dir: Path, pio_cmd: str, clean: boo
     return out_amplifier
 
 
-def build_module_zip(project_root: Path, build_dir: Path) -> Path:
-    mod_dir = project_root / "panel" / "realme-bengal" / "modul" / "jacktor-audio-framework"
+def build_module_zip(project_root: Path, build_dir: Path, profile: str = "realme-bengal") -> Path:
+    mod_dir = project_root / "panel" / profile / "modul" / "jacktor-audio-framework"
     print(f"\n{YELLOW}{BOLD}[4/4] Packaging Android System Module (Magisk / APatch / KSU)...{RESET}")
 
     if not mod_dir.is_dir():
@@ -296,7 +296,7 @@ def build_module_zip(project_root: Path, build_dir: Path) -> Path:
 
     # 1. Verify that bundled KPM exists
     kpm_in_module = mod_dir / "kpm" / "usb-serial.kpm"
-    if not kpm_in_module.is_file():
+    if profile == "realme-bengal" and not kpm_in_module.is_file():
         print(f"{RED}[ERROR] Bundled KPM driver missing in module: {kpm_in_module}{RESET}")
         print("  Please build the KPM driver first.")
         sys.exit(1)
@@ -436,10 +436,14 @@ def main():
     parser.add_argument("--module-only", action="store_true", help="Package only the Android Framework ZIP module")
     parser.add_argument("--out-dir", type=str, default="", help="Custom output directory (default: <root>/build)")
 
+    parser.add_argument("--target", choices=["realme-bengal", "universal"], default="realme-bengal")
     args = parser.parse_args()
+    profile = args.target
 
     project_root = get_project_root()
     build_dir = Path(args.out_dir) if args.out_dir else project_root / "build"
+    if profile == "universal":
+        build_dir = build_dir / "universal"
     build_dir.mkdir(parents=True, exist_ok=True)
 
     print_banner()
@@ -452,39 +456,46 @@ def main():
     )
     build_all = not specific_target
 
-    if build_all or args.kpm_only:
+    if profile == "universal" and args.kpm_only:
+        driver = project_root / "panel" / profile / "kpm" / "usb-serial"
+        subprocess.run(["bash", str(driver / "build_gki.sh")], check=True)
+        shutil.copytree(driver / "../../modul/jacktor-audio-framework/kpm", build_dir / "kpm", dirs_exist_ok=True)
+    elif profile == "realme-bengal" and (build_all or args.kpm_only):
         build_kpm(project_root, build_dir, clean=args.clean)
 
     if build_all or args.bin_only:
-        build_native_binaries(project_root, build_dir, clean=args.clean)
+        build_native_binaries(project_root, build_dir, profile=profile, clean=args.clean)
     elif args.api_only:
-        build_native_binaries(project_root, build_dir, clean=args.clean, target_name="jacktor-api")
+        build_native_binaries(project_root, build_dir, profile=profile, clean=args.clean, target_name="jacktor-api")
     elif args.esputil_only:
-        build_native_binaries(project_root, build_dir, clean=args.clean, target_name="esputil")
+        build_native_binaries(project_root, build_dir, profile=profile, clean=args.clean, target_name="esputil")
     elif args.bridge_only:
-        build_native_binaries(project_root, build_dir, clean=args.clean, target_name="serial-bridge")
+        build_native_binaries(project_root, build_dir, profile=profile, clean=args.clean, target_name="serial-bridge")
 
     if build_all or args.fw_only:
         build_firmware(project_root, build_dir, pio_cmd, clean=args.clean)
 
     if build_all or args.module_only:
         # If building module-only, make sure kpm exists
-        kpm_in_module = project_root / "panel" / "realme-bengal" / "modul" / "jacktor-audio-framework" / "kpm" / "usb-serial.kpm"
-        if not kpm_in_module.is_file():
+        kpm_in_module = project_root / "panel" / profile / "modul" / "jacktor-audio-framework" / "kpm" / "usb-serial.kpm"
+        if profile == "realme-bengal" and not kpm_in_module.is_file():
             print(f"  -> Building prerequisite KPM driver for module bundle...")
             build_kpm(project_root, build_dir, clean=args.clean)
 
         # Make sure critical binaries exist
         for req_bin in ["jacktor-api", "serial-bridge", "esputil"]:
-            b_path = project_root / "panel" / "realme-bengal" / "modul" / "jacktor-audio-framework" / "system" / "bin" / req_bin
+            b_path = project_root / "panel" / profile / "modul" / "jacktor-audio-framework" / "system" / "bin" / req_bin
             if not b_path.is_file():
                 print(f"  -> Building prerequisite binary '{req_bin}' for module bundle...")
-                build_native_binaries(project_root, build_dir, clean=args.clean, target_name=req_bin)
+                build_native_binaries(project_root, build_dir, profile=profile, clean=args.clean, target_name=req_bin)
 
-        build_module_zip(project_root, build_dir)
+        build_module_zip(project_root, build_dir, profile=profile)
 
     total_time = time.time() - t_start
-    print_summary(build_dir, total_time)
+    if profile == "universal":
+        print(f"Universal build finished in {total_time:.1f}s. Output directory: {build_dir}")
+    else:
+        print_summary(build_dir, total_time)
 
 
 if __name__ == "__main__":

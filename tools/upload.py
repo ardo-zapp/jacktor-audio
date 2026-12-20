@@ -319,10 +319,10 @@ def run_upload():
             target_choice = "2"
             if args.host:
                 cli_host = args.host.strip()
-        elif verify_jacktor_ip(args.target):
+        elif verify_jacktor_ip(args.target, port=DEFAULT_HTTP_PORT):
             target_choice = "2"
             cli_host = args.target.strip()
-        elif args.host and verify_jacktor_ip(args.host):
+        elif args.host and verify_jacktor_ip(args.host, port=DEFAULT_HTTP_PORT):
             target_choice = "2"
             cli_host = args.host.strip()
 
@@ -382,14 +382,14 @@ def run_upload():
     # =========================================================================
     else:
         print("[INFO] Mendeteksi IP Panel Android Jacktor Audio di jaringan...")
-        panel_ip = cli_host or discover_jacktor_panel(interactive=True)
+        panel_ip = cli_host or discover_jacktor_panel(interactive=True, port=DEFAULT_HTTP_PORT)
         if not panel_ip:
             print(msg["panel_not_found"])
             print(msg["aborting"])
             sys.exit(1)
 
         print(f"[INFO] Menghubungkan ke Jacktor API pada Panel Android ({panel_ip}:{DEFAULT_HTTP_PORT})...")
-        client = JacktorApiClient.authenticate(host=panel_ip, interactive=True)
+        client = JacktorApiClient.authenticate(host=panel_ip, port=DEFAULT_HTTP_PORT, interactive=True)
 
         # 1. Locate built binaries
         build_dir = os.path.join(project_dir, ".pio", "build", "esp32dev")
@@ -412,7 +412,7 @@ def run_upload():
             shutil.copy2(firmware_bin, root_build_amp)
 
         # 2. Upload files via Jacktor API HTTP POST
-        print("\n[INFO] Mengunggah file binary firmware ke Android Panel via Jacktor API (Port 80)...")
+        print(f"\n[INFO] Uploading firmware to Jacktor API on port {DEFAULT_HTTP_PORT}...")
         upload_targets = [
             ("bootloader.bin", Path(bootloader_bin)),
             ("partitions.bin", Path(partitions_bin)),

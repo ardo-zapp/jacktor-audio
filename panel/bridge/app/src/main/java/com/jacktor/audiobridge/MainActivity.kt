@@ -41,20 +41,48 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.jacktor.audiobridge.flash.Esp32Flasher
+import com.jacktor.audiobridge.usb.UsbSerialManager
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.IntentFilter
+import android.hardware.usb.UsbManager
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.Dispatchers
 import com.jacktor.audiobridge.privilege.CapabilityStatus
 import com.jacktor.audiobridge.privilege.PrivilegeManager
 import com.jacktor.audiobridge.service.BridgeForegroundService
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
+    private val usb by lazy { UsbSerialManager(this) }
+    private val permissionReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)) connect(false)
+            else BridgeForegroundService.appendLog("USB permission denied")
+        }
+    }
+
+    private fun connect(request: Boolean) {
+        val device = usb.listSupportedDevices().firstOrNull()?.first
+        if (device == null) {
+            BridgeForegroundService.appendLog("Connect a USB serial adapter")
+        } else if (usb.hasPermission(device)) {
+            ContextCompat.startForegroundService(this, Intent(this, BridgeForegroundService::class.java))
+        } else if (request) usb.requestPermission(device)
+    }
+
+    override fun onDestroy() {
+        unregisterReceiver(permissionReceiver)
+        super.onDestroy()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
 
-        val svcIntent = Intent(this, BridgeForegroundService::class.java)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(svcIntent)
-        else startService(svcIntent)
+        ContextCompat.registerReceiver(this, permissionReceiver, IntentFilter(UsbSerialManager.ACTION_USB_PERMISSION),
+            ContextCompat.RECEIVER_NOT_EXPORTED)
+        connect(true)
 
         setContent {
             val darkScheme = darkColorScheme(
@@ -72,6 +100,7 @@ class MainActivity : ComponentActivity() {
                     color = Color(0xFF0F1216)
                 ) {
                     BridgeScreen(
+                        onConnect = { connect(true) },
                         onRefreshCaps = { PrivilegeManager.detect(this) },
                         onRequestShizuku = { PrivilegeManager.requestShizukuPermission() },
                         onRequestBattery = { PrivilegeManager.requestIgnoreBatteryOptimizations(this) }
@@ -84,6 +113,7 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun BridgeScreen(
+    onConnect: () -> Unit,
     onRefreshCaps: () -> CapabilityStatus,
     onRequestShizuku: () -> Unit,
     onRequestBattery: () -> Unit
@@ -112,23 +142,14 @@ private fun BridgeScreen(
             Text("Shizuku: ${if (caps.shizukuGranted) "GRANTED" else if (caps.shizukuAvailable) "AVAILABLE" else "NOT RUNNING"}", color = Color.White, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
             Text("Standard Root: ${if (caps.hasStandardRoot) "YES" else "NO"} | Battery Unrestricted: ${if (caps.batteryUnrestricted) "YES" else "NO"}", color = Color(0xFFD1D5DB), fontFamily = FontFamily.Monospace, fontSize = 11.sp)
             Text("USB: ${if (usbState?.connected == true) "${usbState.chipType} @ ${usbState.baudRate} bps" else "DISCONNECTED"}", color = if (usbState?.connected == true) Color(0xFF00E676) else Color(0xFFFF9100), fontFamily = FontFamily.Monospace, fontSize = 11.sp)
-            Text("Token: ${svc?.httpServer?.authToken?.take(12) ?: "--"}...", color = Color(0xFF9CA3AF), fontFamily = FontFamily.Monospace, fontSize = 10.sp)
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = {
-                val res = svc?.usbManager?.openFirstSupported()
-                BridgeForegroundService.appendLog(res?.fold({ "Connected: ${it.chipType} @ ${it.baudRate}" }, { "USB: ${it.message}" }) ?: "Service not ready")
-            }) { Text("CONNECT USB", fontFamily = FontFamily.Monospace, fontSize = 11.sp) }
+            Button(onClick = onConnect) { Text("CONNECT USB", fontFamily = FontFamily.Monospace, fontSize = 11.sp) }
 
             OutlinedButton(onClick = {
                 val active = svc ?: return@OutlinedButton
-                scope.launch {
-                    active.telemetryPaused = true
-                    Esp32Flasher.enterBootloaderAndSync(active.usbManager, BridgeForegroundService::appendLog)
-                    Esp32Flasher.restoreTelemetryBaud(active.usbManager, BridgeForegroundService::appendLog)
-                    active.telemetryPaused = false
-                }
+                scope.launch(Dispatchers.IO) { active.httpServer.testSync() }
             }) { Text("TEST FLASH SYNC", fontFamily = FontFamily.Monospace, fontSize = 11.sp) }
         }
 

@@ -495,6 +495,12 @@ def sync_module_to_android(panel_ip: str = None, interactive: bool = True, force
                 print("              Use --target universal (Root+APatch) or --target bridge (Non-Root).")
                 return False
 
+        if "universal" in MODULE_DIR.parts:
+            installed = session.run_cmd(f"cat {REMOTE_MODDIR}/module.prop", check=False)
+            if installed.returncode or "id=jacktor-audio-framework-universal" not in installed.stdout.splitlines():
+                print("[ERROR] Universal module missing or unexpected module ID. Sync stopped.")
+                return False
+
         if busybox_only:
             return sync_busybox_standalone(session, force=force)
 
@@ -713,7 +719,7 @@ def main():
         sys.exit(1)
 
     global MODULE_DIR, LOCAL_MODULE_BIN, LOCAL_BUSYBOX, MODULE_APK_DIR
-    global REMOTE_MODDIR, REMOTE_MODULE_BIN, DEFAULT_HTTP_PORT, DEFAULT_APP_PACKAGE
+    global REMOTE_MODDIR, REMOTE_MODULE_BIN, DEFAULT_HTTP_PORT, APP_PACKAGE_NAME
     if target_profile == "bridge":
         print("[INFO] Target 'bridge' menggunakan APK panel/bridge/ (tanpa modul root/APatch, port default 8080).")
         print("       Build: cd panel/bridge && ./gradlew assembleDebug")
@@ -725,10 +731,12 @@ def main():
         MODULE_APK_DIR = MODULE_DIR / "system" / "priv-app" / "JacktorAudio"
 
     cfg = jacktor_config.ensure_config()
-    REMOTE_MODDIR = cfg.get("remote_moddir", REMOTE_MODDIR)
+    REMOTE_MODDIR = cfg["remote_moddir"].rstrip("/")
+    if target_profile == "universal" and REMOTE_MODDIR.endswith("/jacktor-audio-framework"):
+        REMOTE_MODDIR += "-universal"
     REMOTE_MODULE_BIN = f"{REMOTE_MODDIR}/system/bin"
     DEFAULT_HTTP_PORT = int(cfg.get("http_port", DEFAULT_HTTP_PORT))
-    DEFAULT_APP_PACKAGE = cfg.get("app_package", DEFAULT_APP_PACKAGE)
+    APP_PACKAGE_NAME = cfg["app_package"]
 
     success = sync_module_to_android(target_ip, interactive=True, force=force, busybox_only=busybox_only, skip_app=skip_app)
     if not success:

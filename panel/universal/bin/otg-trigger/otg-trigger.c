@@ -12,7 +12,7 @@
 
 #define MAX_LINE 512
 #define MAX_PATH 256
-#define MODDIR "/data/adb/modules/jacktor-audio-framework"
+#define MODDIR "/data/adb/modules/jacktor-audio-framework-universal"
 #define CONF_DIR MODDIR "/config"
 #define STATE_FILE CONF_DIR "/usb_mode_state"
 

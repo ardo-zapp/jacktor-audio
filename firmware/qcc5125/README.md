@@ -1,44 +1,21 @@
-# Qualcomm QCC5125 Bluetooth Co-Processor & DSP Subsystem
+# QCC5125 Bluetooth integration
 
-This directory is reserved for the custom firmware, DSP parameter calibration, and configuration workspaces for the **Qualcomm QCC5125 Bluetooth 5.1 Audio Co-Processor** utilized in the Jacktor Audio Amplifier architecture.
+This directory currently contains documentation only. The checkout includes the ESP32 side of the GAIA connection. It contains no Qualcomm ADK project, QCC5125 binary or codec configuration. The amplifier build and upload commands target the ESP32.
 
----
+## 1. Repository layout
 
-> [!IMPORTANT]
-> ### Firmware Staging & Release Status
-> The custom QCC5125 firmware and Qualcomm MDE/ADK workspace files are **currently under active development, hardware laboratory calibration, and audio qualification testing**.
-> 
-> To ensure deterministic audio stability, code releases for this subsystem are staged outside the public commit history until:
-> 1. Multi-point Bluetooth connection stability and automated reconnect routines are fully verified.
-> 2. High-resolution codec streaming (LDAC 990 kbps, aptX HD, and aptX Adaptive) passes full hardware bit-depth audio compliance.
-> 3. RF power dynamic attenuation (-12 dBm to -6 dBm after handshake) is verified on spectrum analyzers to guarantee zero RF induction noise into the analog amplifier input stage.
-> 4. GAIA V3 protocol integration with the ESP32 amplifier ECU and Android Panel is finalized.
+| Source | Role |
+| --- | --- |
+| [config.h](../amplifier/include/config.h) | Target name, MAC address, SPP PIN and service channel |
+| [gaia.cpp](../amplifier/src/driver/gaia.cpp) | ESP32 Bluetooth connection, GAIA traffic and transmit power |
+| [power.cpp](../amplifier/src/power/power.cpp) | QCC power enable and runtime recovery |
+| [state.cpp](../amplifier/src/state/state.cpp) | Step 5 of the amplifier self-test |
 
----
-
-## 1. Hardware Architecture & Specification
-
-The Qualcomm QCC5125 functions as a dedicated wireless audio co-processor and GAIA peripheral to offload high-bandwidth Bluetooth streaming and DSP routing from the main ESP32 Electronic Control Unit (ECU):
-
-- **Processor Core Architecture**:
-  - Dual-Core 32-bit Kalimba DSP @ 120 MHz (dedicated to digital audio filtering and codec decoding).
-  - 32-bit Applications Subsystem @ 32 MHz (manages Bluetooth stack, L2CAP, SDP, and RFCOMM).
-- **Bluetooth Specification**: Bluetooth 5.1 dual-mode radio (BR/EDR + BLE).
-- **Supported Audio Codecs**:
-  - **Sony LDAC** (up to 96 kHz / 24-bit @ 990 kbps).
-  - **Qualcomm aptX Adaptive** (dynamically scales latency and bitrate).
-  - **Qualcomm aptX HD** (48 kHz / 24-bit high-resolution audio).
-  - **Qualcomm aptX Low Latency** (ultra-low gaming latency).
-  - **AAC & SBC** (legacy and iOS streaming support).
-- **Audio Output Stage**:
-  - Direct digital I2S stream to external high-performance differential DAC.
-  - Native USB Audio class 2.0 interface.
-
----
+Codec availability and audio routing depend on the firmware already installed on the Bluetooth module.
 
 ## 2. Hardware Pinout & Inter-Subsystem Control
 
-The QCC5125 co-processor interfaces directly with the ESP32 amplifier ECU and Android Control Panel:
+The ESP32 controls the QCC5125. Android receives its status through amplifier telemetry.
 
 | Function | ESP32 GPIO | Direction | Description |
 | :--- | :---: | :---: | :--- |
@@ -47,12 +24,10 @@ The QCC5125 co-processor interfaces directly with the ESP32 amplifier ECU and An
 | **GAIA SPP Bridge** | Bluetooth RFCOMM | Bi-Directional | Serial Port Profile (SPP) channel used by ESP32 to monitor codecs and issue GAIA commands. |
 
 ### Safety Finite State Machine (FSM) Integration:
-- **Strict Power Lifecycle (`GPIO 4`)**: `GPIO 4` is forced `LOW` in `STANDBY` or on any `SETUP_FAIL` / runtime fault, and stays continuously `HIGH` while `RUNNING` (no idle auto-off or permanent lockout) with automatic `GPIO 5` recovery pulse if the module drops out.
-- **Strict Power Detection**: If `GPIO 5` remains LOW during amplifier startup self-test (Step 5), the ESP32 fails the Bluetooth connection attempt cleanly with error `E-04` and allows automatic recovery while running.
-- **Centralized Target Config**: Name, MAC, SCN, and optional SPP PIN (`QCC_BT_SPP_PIN`; leave `""` if your module does not require a PIN) are configured in `firmware/amplifier/include/config.h` and can be overridden via gitignored `config_local.h`.
-- **Low-Noise Dynamic RF Control**: During initial pairing, TX power is set to high (+3 dBm to +9 dBm) for maximum pairing range. Once the link remains stable for 3 seconds, TX power is automatically attenuated to low-noise power (-12 dBm to -6 dBm) to prevent RF bleed into the high-gain analog input stages.
-
----
+- GPIO 4 controls power. GPIO 5 reports readiness. The runtime recovery routine cycles the enable signal if readiness drops.
+- Step 5 waits up to 3.5 seconds for GPIO 5 readiness. A timeout reports `E-04`. The diagnostic override is limited to Bluetooth failures.
+- Board-specific values can override `config.h` in the generated `include/config_local.h`. Leave `QCC_BT_SPP_PIN` empty for a module without a PIN.
+- The ESP32 requests +3 to +9 dBm during connection and −12 to −9 dBm after three stable seconds.
 
 ## 3. Development & Toolchain Requirements (When Available)
 

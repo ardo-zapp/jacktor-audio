@@ -28,4 +28,4 @@ usb_serial_gki.o: usb_serial_gki.c
 
 .PHONY: clean
 clean:
-	rm -rf *.kpm *.o
+	rm -f usb-serial.kpm usb_serial_gki.o

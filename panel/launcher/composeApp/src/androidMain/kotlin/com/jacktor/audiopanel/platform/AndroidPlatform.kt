@@ -19,12 +19,6 @@ import com.jacktor.audiopanel.parser.TelemetryParser
 import com.jacktor.audiopanel.service.MediaNotificationListenerService
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.cio.CIO
-import io.ktor.client.request.post
-import io.ktor.client.request.setBody
-import io.ktor.client.statement.bodyAsText
-import io.ktor.http.ContentType
-import io.ktor.http.contentType
-import io.ktor.http.isSuccess
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -68,58 +62,12 @@ class AndroidPlatformStorage(context: Context) : PlatformStorage {
     override fun putBoolean(key: String, value: Boolean) { prefs.edit().putBoolean(key, value).apply() }
 }
 
-class AndroidPanelSessionStore(private val storage: PlatformStorage) : PanelSessionStore {
-    @Volatile
-    private var cachedToken: String? = null
-
+class AndroidPanelSessionStore(storage: PlatformStorage) : PanelSessionStore(storage) {
     override fun getAuthToken(baseUrl: String): String? {
-        cachedToken?.takeIf { it.isNotBlank() }?.let { return it }
-        val saved = storage.getString("session_token", "")
-        if (saved.isNotBlank()) {
-            cachedToken = saved
-            return saved
-        }
-        // Optional root token lookup for local port 80 APatch/Magisk modules
-        if (baseUrl.contains("127.0.0.1:80") || baseUrl.contains("localhost:80") || baseUrl.endsWith("127.0.0.1")) {
-            val (code, out) = runSu("cat ${AppConfig.MODULE_DIR}/config/session_token 2>/dev/null | head -n 1")
-            if (code == 0 && out.isNotBlank()) {
-                val tok = out.trim()
-                cachedToken = tok
-                storage.putString("session_token", tok)
-                return tok
-            }
-        }
-        return null
-    }
-
-    override fun saveAuthToken(token: String) {
-        cachedToken = token
-        storage.putString("session_token", token)
-    }
-
-    override fun clearAuthToken() {
-        cachedToken = null
-        storage.putString("session_token", "")
-    }
-
-    override suspend fun login(client: HttpClient, baseUrl: String, username: String, password: String): Boolean {
-        return try {
-            val res = client.post("${baseUrl.trimEnd('/')}/cgi-bin/jacktor-api?action=login") {
-                contentType(ContentType.Application.FormUrlEncoded)
-                setBody("username=$username&password=$password")
-            }
-            if (res.status.isSuccess()) {
-                val body = res.bodyAsText()
-                val match = Regex("\"token\"\\s*:\\s*\"([^\"]+)\"").find(body)
-                match?.groupValues?.getOrNull(1)?.let {
-                    saveAuthToken(it)
-                    return true
-                }
-            }
-            false
-        } catch (_: Exception) {
-            false
-        }
+        super.getAuthToken(baseUrl)?.let { return it }
+        if (baseUrl != AppConfig.DEFAULT_API_BASE_URL) return null
+        val (_, token) = runSu("cat ${AppConfig.MODULE_DIR}-universal/config/session_token 2>/dev/null || cat ${AppConfig.MODULE_DIR}/config/session_token 2>/dev/null")
+        return token.trim().takeIf { it.matches(Regex("[a-fA-F0-9]{32,64}")) }
     }
 }
 
@@ -175,7 +123,7 @@ class AndroidLocalSocketClient : LocalSocketClient {
     }
 
     override suspend fun querySerialBridgeStatus(): SerialBridgeStatus? = withContext(Dispatchers.IO) {
-        val (code, out) = runSu("${AppConfig.MODULE_DIR}/system/bin/serial-bridge status 2>/dev/null")
+        val (code, out) = runSu("serial-bridge status 2>/dev/null")
         if (code == 0 && out.isNotBlank()) TelemetryParser.parseSerialBridgeStatus(out) else null
     }
 

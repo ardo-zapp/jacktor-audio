@@ -28,8 +28,8 @@
 #define KERNEL_GKI_VER 601
 #endif
 
-#if KERNEL_GKI_VER < 510
-#error "KERNEL_GKI_VER must be >= 510 (supported: 510, 515, 601, 606)"
+#if KERNEL_GKI_VER != 510 && KERNEL_GKI_VER != 515 && KERNEL_GKI_VER != 601 && KERNEL_GKI_VER != 606
+#error "Unsupported KERNEL_GKI_VER (expected 510, 515, 601 or 606)"
 #endif
 
 KPM_NAME("usb-serial-gki");
@@ -1205,7 +1205,7 @@ static long usb_serial_gki_init(const char *args, const char *event, void *__res
     g_port_ops[3] = usb_serial_port_activate;
 
     g_tty_drv = fn_tty_alloc_driver(MAX_USB_SERIAL_PORTS, 0, 0x09);
-    if ((unsigned long)g_tty_drv >= (unsigned long)-4095UL) {
+    if (!g_tty_drv || (unsigned long)g_tty_drv >= (unsigned long)-4095UL) {
         pr_err("usb-serial-gki: tty_alloc_driver failed\n");
         return -12;
     }

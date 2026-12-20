@@ -104,7 +104,7 @@ class AmplifierRepository {
         _spectrumBands.value = IntArray(_spectrumBands.value.size)
         _slowData.value = _slowData.value.copy(
             smps = null, heatC = null, heatAb = null, heatD = null, heatSmps = null,
-            thermal = null, bt = null, rtcC = null,
+            thermal = null, bt = null, rtcC = null, nvs = null,
             vStby = Float.NaN, vVdd = Float.NaN, vEsp = Float.NaN
         )
     }

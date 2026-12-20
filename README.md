@@ -1,78 +1,51 @@
 # Jacktor Audio - Smart Amplifier Ecosystem
 
-Jacktor Audio is an industrial-grade audio amplifier ecosystem built on a tightly integrated hybrid architecture. Core control, low-level DSP, real-time safety automation, and hardware protection execute on an **ESP32** microcontroller using native **ESP-IDF** APIs and FreeRTOS. User interaction, telemetry visualization, media controls, and network audio services run on an **Android Control Panel** (Realme C15 Qualcomm Bengal SM4250 / SM6115 running Android 14 GSI) via the systemless **Jacktor Audio Framework** root module.
+Jacktor Audio pairs an ESP32 amplifier with an Android device that supports USB host mode. The ESP32 runs audio analysis, temperature monitoring, power sequencing, and hardware protection. Android provides the USB link and serves telemetry to the launcher and WebUI. **A Realme C15 is optional.** Choose a panel profile based on the device and its USB support.
 
 ---
 
 ## 1. System Architecture
 
-```
-+-------------------------------------------------------------------------+
-|                  ANDROID CONTROL PANEL & HEAD UNIT                      |
-|  - Platform   : Realme C15 (Qualcomm Snapdragon 460 / Bengal SM4250)    |
-|  - System     : Android 14 (GSI / Treble, Linux Kernel 4.19.152-perf+)  |
-|  - Root Core  : APatch (KernelPatch) / KernelSU / Magisk                |
-|  - Driver KPM : usb-serial.kpm v1.0.0 (/dev/ttyUSB0..ttyUSB7)           |
-|  - Framework  : Jacktor Audio Framework (Systemless Audio & WebUI)       |
-|  - Audio Path : Direct ALSA Bit-Perfect (Up to 384 kHz / 32-bit)        |
-+-------------------------------------------------------------------------+
-                                     |
-                       USB OTG Host Cable (Auto-Active)
-                        Silicon Labs CP2102 Bridge
-                   Native TTY Node: /dev/ttyUSB0 (KPM)
-                  High-Speed UART Stream: 921,600 bps
-                                     |
-+-------------------------------------------------------------------------+
-|                     AMPLIFIER ECU UNIT (ESP32)                          |
-|  - MCU        : ESP32-WROOM-32 (Xtensa Dual-Core @ 240 MHz)             |
-|  - Framework  : Pure Espressif ESP-IDF Native (FreeRTOS, C++17)         |
-|  - Core 1     : Continuous DMA ADC (44.1 kHz), KissFFT analyzer        |
-|  - Core 0     : Safety State Machine, Thermal PWM, Relays, RTC, TM1637  |
-|  - Hardware   : TAS5805M / TAS5825M, SMPS Boost, ADS1115, DS18B20       |
-+-------------------------------------------------------------------------+
+| Panel profile | Intended device | USB serial path | HTTP and SSE |
+| --- | --- | --- | --- |
+| [Universal Root](panel/universal/) | Rooted ARM64 Android device with USB OTG | Native CP210x TTY preferred. The APatch GKI driver is experimental. | Port 80 |
+| [Android Bridge](panel/bridge/) | Android device with USB Host API and permission to access the adapter. Root is optional. | The Bridge app reads and writes USB endpoints directly. | Port 8080 |
+| [Realme Bengal](panel/realme-bengal/) | Realme C15 Qualcomm Edition (RMX2195) with Realme UI 2.0 C.06 base firmware | Device-specific Linux 4.19 USB serial driver and OTG configuration | Port 80 |
+
+The [Compose Multiplatform launcher](panel/launcher/) is a client for Android and desktop. Select the endpoint for the active panel profile. The panel connected to the amplifier owns the serial link.
+
+```mermaid
+flowchart TD
+    UI["Launcher or WebUI"]
+    UI <-->|HTTP and SSE on port 80| Root["Universal Root or Realme Bengal"]
+    UI <-->|HTTP and SSE on port 8080| Bridge["Android Bridge"]
+    Root <--> API["BusyBox httpd and jacktor-api"]
+    API <-->|Local TCP 7777| Serial["serial-bridge"]
+    Serial <--> TTY["Native TTY or compatible KernelPatch driver"]
+    Bridge <--> Host["Android USB Host API"]
+    TTY <--> Adapter["USB OTG and CP2102 adapter"]
+    Host <--> Adapter
+    Adapter <-->|UART0 at 921600 bps| MCU["ESP32-WROOM-32 running ESP-IDF"]
+    MCU --> FFT["Stereo ADC and KissFFT"]
+    MCU <--> HW["Power relays, sensors, fan, RTC and QCC5125"]
 ```
 
-### 1.1 Subsystem Overview
-* **Amplifier Unit (ESP32-WROOM-32)**: Serves as the dedicated Electronic Control Unit (ECU). Handles continuous DMA analog-to-digital conversion for real-time Fast Fourier Transform (FFT) across GPIO 39 (Audio In R) and GPIO 34 (Audio In L), closed-loop thermal PWM fan regulation, over-temperature protection (OTP 85°C), SMPS and speaker relay sequencing (Monitor GPIO 35), TM1637 7-segment display output, and DS3231 1 Hz hardware SQW timekeeping (GPIO 36). Communicates asynchronously over USB Serial at **921,600 bps** using structured JSON telemetry frames.
-* **Android Control Panel (Realme Bengal SM4250)**: Serves as the primary operator interface and audio endpoint. Manages system audio routing, Direct ALSA Bit-Perfect output (up to 384 kHz / 32-bit), low-latency CPU governor tuning, and the local WebUI dashboard (Port 80) provided by the **Jacktor Audio Framework** module.
-* **USB-to-Serial Kernel Driver (`usb-serial.kpm` v1.0.0)**: Because the stock vendor kernel lacks `CONFIG_USB_SERIAL_CP210X`, a freestanding KernelPatch Module (KPM) runs in kernel space to expose `/dev/ttyUSB0` through `/dev/ttyUSB7` with a default baud rate of **115,200 bps** and support for dynamic reconfiguration up to 3,000,000 bps (including 921,600 bps).
+### 1.1 Compatibility and deployment
+
+- **Universal Root** uses the device's own kernel and partition images. Confirm that the connected CP210x adapter exposes a usable TTY. GKI build targets cover 5.10, 5.15, 6.1, and 6.6. Each kernel build still needs runtime validation.
+- **Android Bridge** can stream serial telemetry without a kernel module. The Bridge API supports authenticated commands and ESP32 firmware writes. The on-device sync test only checks the bootloader handshake. Flashing has been tested with a simulated ROM.
+- **Realme Bengal** includes device-specific partition images, OTG handling, and audio tuning. Use those images only on the matching RMX2195 variant.
+- **Shared firmware** sends FFT frames (`rt`) at 20 Hz and hardware status (`hz1`) at 1 Hz. The ESP32 stores persistent amplifier settings in NVS.
+
+See the [panel directory](panel/) for the individual projects. The launcher, WebUI and Python tools share the `auth_login`, `amp_cmd` and `stream` actions. Root-only system controls require a native module.
 
 ---
 
-## 2. System Complexity & Engineering Depth
+## 2. Subsystem Details
 
-The Jacktor Audio platform is not a simple user-space application or audio wrapper; it is an industrial multi-tiered engineering stack bridging bare-metal silicon, real-time operating systems, Linux kernel internals, and high-performance native userspace services:
-
-```
-+-------------------------------------------------------------------------+
-| LAYER 4: REACTIVE HEAD UNIT & USERSPACE CONTROL                         |
-| Jetpack Compose Launcher | Port 80 WebUI | High-Speed SSE Telemetry     |
-+-------------------------------------------------------------------------+
-                                     |
-+-------------------------------------------------------------------------+
-| LAYER 3: NATIVE AARCH64 MUSL SYSTEM STACK                               |
-| Static Binaries | Multi-Client serial-bridge (TCP 7777) | jacktor-api   |
-+-------------------------------------------------------------------------+
-                                     |
-+-------------------------------------------------------------------------+
-| LAYER 2: KERNEL-SPACE DRIVER & MEMORY INJECTION                         |
-| Linux 4.19.152-perf+ | APatch KernelPatch (usb-serial.kpm)              |
-| Live Termios Fingerprint Resolution | Atomic I/O Lock-Free Hotplug      |
-+-------------------------------------------------------------------------+
-                                     |
-                         USB OTG Host Link @ 921,600 bps
-                                     |
-+-------------------------------------------------------------------------+
-| LAYER 1: BARE-METAL REAL-TIME EMBEDDED ECU (ESP32 FreeRTOS)             |
-| Core 1: 44.1 kHz DMA ADC + KissFFT analyzer                            |
-| Core 0: FSM Safety Engine, ADS1115 16-bit ADC, DS18B20 1-Wire ROM,      |
-|         DS3231 1 Hz SQW Hardware Colon Pacing, Thermal PWM Fan Control  |
-+-------------------------------------------------------------------------+
-```
-
-### 2.1 Layer 1: Bare-Metal Real-Time Embedded ECU (ESP32-WROOM-32)
+### 2.1 Amplifier firmware (ESP32-WROOM-32)
 * **Deterministic Dual-Core Task Segregation**: Core 1 is strictly dedicated to audio signal processing, continuously acquiring analog audio samples via DMA-driven ADC (GPIO 34 and GPIO 39) at 44.1 kHz, feeding into a 8/16/24/32/64-band KissFFT pipeline with Hann windowing and peak decay estimation. Core 0 runs the supervisory safety state machine, communication handlers, thermal automation, and display pacing.
-* **Bluetooth power**. The QCC5125 shares the ESP32 standby/logic supply. GPIO 4 is strictly `LOW` in `STANDBY` or on any `SETUP_FAIL` / runtime fault, and stays continuously `HIGH` while `RUNNING` (no idle auto-off) with automatic `GPIO 5` ready-state recovery if the module drops out. GPIO 23 reports LED activity for input classification.
+* **Bluetooth power**. GPIO 4 controls QCC5125 power. GPIO 5 reports readiness and GPIO 23 reports LED activity. See the [Bluetooth integration notes](firmware/qcc5125/README.md) for startup behavior.
 * **Multi-Sensor Bus Architectures**:
   - **I2C Bus**: Interfaces with an **ADS1115 16-bit 4-channel ADC** for continuous rail voltage telemetry (SMPS 65V rail, Standby rail, Logic 3.3V, and 5V rail) and an **RTC DS3231** high-precision temperature-compensated clock.
   - **1-Wire Bus (GPIO 27)**: Communicates with multi-drop **DS18B20 digital temperature sensors** mapped dynamically via unique 64-bit hardware ROM addresses to measure Stereo Amplifier, Subwoofer Amplifier, and SMPS power supply temperatures independently.
@@ -80,76 +53,68 @@ The Jacktor Audio platform is not a simple user-space application or audio wrapp
 * **Fail-Safe Hardware Protection**: Active over-temperature trip (OTP 85°C), under-voltage lockout (UVLO), DC offset fault detection, sequential soft-start SMPS relay control, and speaker disconnect muting.
 * **High-Speed Telemetry Link**: Continuous serialization of real-time audio FFT frames (`rt` at 20 Hz) and hardware health telemetry (`hz1` at 1 FPS) across UART0 strictly at **921,600 bps**.
 
-### 2.2 Layer 2: Kernel-Space Driver & Dynamic Memory Patching
-* **Freestanding KernelPatch Module (`usb-serial.kpm`)**: Because the vendor kernel lacks in-tree CP210x driver support, a freestanding C driver runs directly in kernel space via KernelPatch (APatch).
-* **Live Memory Fingerprint Scanning**: Dynamically discovers unexported kernel symbol structures (`tty_std_termios`) at runtime by scanning memory bounds (`0x100`..`0x2c0`) for a 6-byte POSIX termios fingerprint.
-* **Crash-Resilient Hotplug Safety**: Employs atomic slab allocation flags (`GFP_ATOMIC` and `GFP_KERNEL`) and lock-free in-flight atomic I/O counters to guarantee zero kernel panics or pointer corruption upon sudden physical cable disconnection.
-* **Custom Linux Kernel (4.19.152-perf+)**: Built specifically for Realme Bengal by Ardo Zapp, pre-patched with APatch (SuperKey: `ArdoZapp2026`) to deterministically force USB OTG Host Mode immediately after boot completion.
+### 2.2 USB serial transport
 
-### 2.3 Layer 3: High-Performance Native AArch64 Musl Stack
-* **Statically Compiled Musl C Binaries**: All core utilities (`amp-status`, `aplay`, `audio-test`, `clear`, `esputil`, `jacktor-api`, `jacktor-motd`, `otg-trigger`, `serial-bridge`, and `socat`) are compiled with Musl libc for minimal binary footprint, maximum execution speed, and zero external shared library dependencies.
-* **Multi-Client Telemetry Multiplexer (`serial-bridge`)**: Eliminates serial contention on `/dev/ttyUSB0` by multiplexing the raw 921,600 bps stream across TCP Port 7777 and pseudo-terminal `/dev/ttyESP`. This permits simultaneous access by local daemons, developer CLI monitors (`tools/cmd.py`), WebUI clients, and the Android touch UI without dropping packets.
-* **Unified REST & SSE Gateway (`jacktor-api` on Port 80)**: Serves WebUI assets and provides high-speed Server-Sent Events (`action=stream`) for telemetry alongside secure firmware upload and streaming flashing APIs (`action=flash_firmware`).
+The root profiles use a Linux TTY. Universal Root can use an existing kernel driver, while the Realme profile includes a [device-specific CP210x driver](panel/realme-bengal/kpm/usb-serial/). The [GKI port](panel/universal/kpm/usb-serial/) has separate build targets. Android Bridge uses the Android USB Host API with user permission and does not require a TTY.
+
+### 2.3 Native services on rooted Android
+
+- The module ships ARM64 Musl tools for audio, USB, telemetry, and ESP32 flashing.
+- `serial-bridge` shares the UART stream at 921,600 bps through local TCP port 7777 and the `/dev/ttyESP` pseudo-terminal.
+- BusyBox `httpd` serves the WebUI on port 80. The `jacktor-api` CGI program handles authentication, commands, SSE telemetry and firmware updates. Use these HTTP services only on a trusted network.
 
 ---
 
-## 3. Direct ALSA Hardware Bypass vs. Third-Party Audio Mods
+## 3. Direct ALSA playback on Realme Bengal
 
-> [!WARNING]
-> **Strict Compatibility Warning: Third-Party Audio Mods Are Prohibited**
-> 
-> The Android Control Panel environment **CANNOT** and **MUST NOT** be modified with third-party audio enhancement modules such as **Dolby Atmos, ViPER4Android, JamesDSP, AudioFX, or Sound Enhancement packages**.
->
-> Any attempt to install these modules **will not work** (resulting in silent failure or no-op) because the Jacktor Audio architecture completely **bypasses Android's AudioFlinger framework**.
->
-> Forcing such modifications to work requires dismantling the direct ALSA hardware pipeline and reverting back to AudioFlinger, which **drastically degrades audio quality, forces lossy downsampling, and introduces unacceptable latency**.
+The Realme profile supports direct PCM playback through ALSA devices (`/dev/snd/pcmC*D*p`). This path bypasses AudioFlinger. The PCM device and playback client determine which formats work, up to 384 kHz / 32-bit on compatible hardware. Check the negotiated format before assuming bit-perfect playback.
 
-### 3.1 The Bit-Perfect Direct ALSA Pipeline
-Traditional Android audio architectures route all audio playback through a heavy multi-layered stack:
-`App` $\to$ `AudioTrack (Java)` $\to$ `AudioFlinger (C++)` $\to$ `Audio HAL` $\to$ `TinyALSA` $\to$ `Kernel ALSA Driver`.
+Do not install third-party audio mods such as Dolby Atmos, ViPER4Android or JamesDSP on the panel. Effects inserted into AudioFlinger cannot process a direct ALSA stream. Routing playback through the Android mixer can change the sample rate and latency.
 
-Within this stock Android pipeline:
-1. **Mandatory Software Resampling**: AudioFlinger automatically forces all media streams through its software resampler (typically locking the output to 48.0 kHz / 16-bit), regardless of the source audio resolution.
-2. **Phase Smearing & Dynamic Compression**: Multiple software volume mixers, peak limiters, and gain controls introduce digital harmonic distortion and phase errors.
-3. **Buffer Latency**: Multiple ring-buffer handoffs add dozens of milliseconds of delay, desynchronizing the audio playback from the ESP32 hardware FFT spectrum analyzer.
-
-**The Jacktor Audio Architecture bypasses this entirely**:
-* The system routes audio directly to the **Advanced Linux Sound Architecture (ALSA)** hardware PCM devices (`/dev/snd/pcmC*D*p`).
-* Audio streams are transmitted **Bit-Perfect** at native sample rates up to **384 kHz / 32-bit**, preserving exact dynamic range, bit depth, and transient response without software tampering.
-
-### 3.2 Why Dolby Atmos, ViPER4Android, and Audio Mods Fail
-1. **AudioFlinger Dependency**: Third-party sound enhancement modules operate exclusively by hooking into the Android `audioserver` and registering software effect libraries within `audio_effects.xml` and `libeffect`.
-2. **Zero Effect on ALSA**: Because Jacktor Audio bypasses AudioFlinger and talks directly to ALSA hardware nodes, **AudioFlinger effect libraries are never invoked**. The effects are completely inert (no-op).
-3. **The Consequence of Forcing Audio Mods**:
-   - Forcing audio back through AudioFlinger to enable these mods completely destroys the Bit-Perfect pipeline.
-   - The audio signal is subjected to forced downsampling, digital saturation, clipping, and phase distortion.
-   - High buffer latency ruins the real-time visual synchrony of the ESP32 hardware KissFFT spectrum analyzer and analog VU meters.
-
-For these reasons, the Android Control Panel is strictly engineered as a clean, bit-perfect audiophile transport.
+Universal Root depends on the target's own ALSA configuration. Android Bridge provides USB serial access and leaves the device's audio routing unchanged.
 
 ---
 
 ## 4. Repository Layout & Component Documentation
 
-| Path | Description | Documentation |
-| :--- | :--- | :--- |
-| **[`firmware/amplifier/`](firmware/amplifier/)** | ESP32 Amplifier firmware source code, pinout tables, `include/config.h` (with optional gitignored `include/config_local.h` overrides), `partitions/`, and communication protocol. | [Firmware Docs](firmware/amplifier/README.md) |
-| **[`firmware/qcc5125/`](firmware/qcc5125/)** | Qualcomm QCC5125 Bluetooth co-processor firmware workspace & calibration status (WIP). | [QCC5125 Status](firmware/qcc5125/README.md) |
-| **[`panel/realme-bengal/`](panel/realme-bengal/)** | Android platform adaptation for Realme C15 Bengal (SM4250/SM6115). | [Platform Docs](panel/realme-bengal/README.md) |
-| **[`panel/realme-bengal/image/`](panel/realme-bengal/image/)** | Pre-patched partition images (`boot.img.xz`, `vbmeta.img.xz`) with APatch SuperKey `ArdoZapp2026`. | [Image Docs](panel/realme-bengal/README.md#2-partition-images-image) |
-| **[`panel/realme-bengal/kpm/`](panel/realme-bengal/kpm/)** | KernelPatch Module source code & Makefile for `usb-serial.kpm` v1.0.0. | [Driver Docs](panel/realme-bengal/kpm/README.md) |
-| **[`panel/realme-bengal/bin/`](panel/realme-bengal/bin/)** | Source code & Makefiles for ARM64 system binaries (`amp-status`, `aplay`, `audio-test`, `clear`, `esputil`, `jacktor-api`, `jacktor-motd`, `otg-trigger`, `serial-bridge`, and third-party `socat`). | [Binaries Docs](panel/realme-bengal/bin/README.md) |
-| **[`panel/realme-bengal/modul/`](panel/realme-bengal/modul/)** | Systemless root module suite (`jacktor-audio-framework`) for Magisk, KernelSU, and APatch. | [Module Docs](panel/realme-bengal/modul/README.md) |
-| **[`panel/launcher/`](panel/launcher/)** | Full KMP Compose Multiplatform control panel launcher (`:composeApp`, `:androidApp`, `:desktopApp`). | [Launcher Docs](panel/launcher/README.md) |
-| **[`tools/`](tools/)** | Build automation, centralized config (`jacktor_config.py`), flashers, and diagnostic consoles (`build.py`, `upload.py`, `cmd.py`, `sync_module.py`, `discover.py`). | [Tools Docs](tools/README.md) |
-| **[`docs/FFT_IMPLEMENTATION.md`](docs/FFT_IMPLEMENTATION.md)** | Technical analysis of the KissFFT audio spectrum pipeline. | [FFT Specs](docs/FFT_IMPLEMENTATION.md) |
-| **[`docs/ERROR_CODES.md`](docs/ERROR_CODES.md)** | Hardware fault indicators and error codes. | [Error Codes](docs/ERROR_CODES.md) |
+The [panel guide](panel/README.md) compares the Android profiles. Paths below describe a fresh checkout. Build outputs, device credentials, and local settings are generated separately.
+
+```text
+jacktor-audio/
+├── firmware/
+│   ├── amplifier/       ESP32 sources, configuration, partitions and tests
+│   └── qcc5125/         Bluetooth integration notes
+├── panel/
+│   ├── android-sdk.gradle
+│   ├── launcher/        composeApp, androidApp and desktopApp
+│   ├── bridge/          Android USB Host app with embedded WebUI
+│   ├── universal/       ARM64 root module and experimental GKI driver
+│   └── realme-bengal/   RMX2195 module, Linux 4.19 driver and images
+├── tools/               Python utilities and AArch64 Musl cross-toolchain
+├── docs/                Error codes and FFT implementation
+├── img/                 Audio input schematic
+├── AGENTS.md            Project development instructions
+├── CHANGELOG.md
+├── LICENSE
+└── README.md
+```
+
+| Component | Source and documentation |
+| --- | --- |
+| ESP32 | [Firmware guide](firmware/amplifier/README.md) · [Sources](firmware/amplifier/src/) · [Headers](firmware/amplifier/include/) · [Partition table](firmware/amplifier/partitions/jacktor_audio_factory.csv) |
+| QCC5125 | [Integration and firmware status](firmware/qcc5125/README.md) |
+| Launcher | [Android and desktop builds](panel/launcher/README.md) · [Shared UI and client](panel/launcher/composeApp/src/commonMain/) |
+| USB Host Bridge | [Bridge guide](panel/bridge/README.md) · [Android app](panel/bridge/app/) · [WebUI languages](panel/bridge/app/src/main/assets/webroot/i18n/README.md) |
+| Universal Root | [Profile guide](panel/universal/README.md) · [Native utilities](panel/universal/bin/README.md) · [GKI sources](panel/universal/kpm/usb-serial/) · [Module](panel/universal/modul/jacktor-audio-framework/) · [WebUI languages](panel/universal/modul/jacktor-audio-framework/webroot/i18n/README.md) |
+| Realme Bengal | [Profile and images](panel/realme-bengal/README.md) · [Native utilities](panel/realme-bengal/bin/README.md) · [Kernel driver](panel/realme-bengal/kpm/README.md) · [Module](panel/realme-bengal/modul/README.md) · [WebUI languages](panel/realme-bengal/modul/jacktor-audio-framework/webroot/i18n/README.md) |
+| Development | [Project instructions](AGENTS.md) · [Host tools](tools/README.md) · [Android SDK detection](panel/android-sdk.gradle) · [Changelog](CHANGELOG.md) · [License](LICENSE) |
+| Diagnostics | [Error codes](docs/ERROR_CODES.md) · [FFT implementation](docs/FFT_IMPLEMENTATION.md) · [Audio input schematic](img/audio_input_schematic.png) |
 
 ---
 
-## 5. Kernel Driver: `usb-serial.kpm` (v1.0.0)
+## 5. Realme Bengal Kernel Driver: `usb-serial.kpm` (v1.0.0)
 
-The Android panel communicates with the amplifier over USB OTG via the KernelPatch Module driver located in [`panel/realme-bengal/kpm/usb-serial/`](panel/realme-bengal/kpm/usb-serial/).
+The Realme C15 panel communicates with the amplifier over USB OTG via the KernelPatch Module driver located in [`panel/realme-bengal/kpm/usb-serial/`](panel/realme-bengal/kpm/usb-serial/).
 
 ### Driver Characteristics
 1. **Default Baud Rate (115,200 bps)**:
@@ -172,7 +137,7 @@ The Android panel communicates with the amplifier over USB OTG via the KernelPat
 
 ## 6. Build Automation ([`tools/build.py`](tools/build.py))
 
-A single build script compiles all project targets and outputs them to the `/build/` directory:
+The default public release targets Realme Bengal. Use `--target universal` for the separate Universal Root tree under `build/universal/`. GKI drivers are optional and built explicitly. The [Android projects](panel/README.md) use Gradle.
 
 ```bash
 python3 tools/build.py
@@ -193,14 +158,16 @@ python3 tools/build.py --api-only     # Build only jacktor-api
 python3 tools/build.py --esputil-only # Build only esputil ARM64 binary
 python3 tools/build.py --bridge-only  # Build only serial-bridge daemon
 python3 tools/build.py --fw-only      # Build only amplifier.bin
-python3 tools/build.py --module-only  # Package only the Android module ZIP
+python3 tools/build.py --module-only  # Public release packaging only
+python3 tools/build.py --target universal --bin-only
+python3 tools/build.py --target universal --kpm-only
 ```
 
 ---
 
 ## 7. Firmware Flashing ([`tools/upload.py`](tools/upload.py))
 
-The firmware flasher provides interactive target selection between direct local USB and remote Android panel flashing over Jacktor API strictly at **921,600 bps**:
+Choose direct USB, the native API on port 80, or the experimental Android Bridge on port 8080. Bridge requires a classic ESP32 with the project’s 4 MiB partition layout.
 
 ```bash
 # Interactive selection (1 = USB [DEFAULT], 2 = Panel - builds then uploads):
@@ -223,12 +190,14 @@ python3 tools/upload.py usb
 python3 tools/upload.py usb --upload-only
 ```
 
-### Remote Panel Flash Procedure (Jacktor API)
+For Android Bridge use `python3 tools/upload.py panel --profile bridge`. The APK keeps the three files in memory, checks the chip ID and verifies each image after writing. The [ROM protocol](https://docs.espressif.com/projects/esptool/en/latest/esp32/advanced-topics/serial-protocol.html) uses an initial bootloader handshake before switching to 921,600 bps.
+
+### Remote Panel Flash Procedure (native Jacktor API)
 1. Discovers the Android panel dynamically on the local network (UDP beacon / subnet sweep via [`tools/discover.py`](tools/discover.py)).
 2. Authenticates with auto-generated encrypted credentials stored in gitignored `tools/config/credentials.enc` (`JacktorApiClient`). Local host settings in gitignored `tools/config/local_config.json` are auto-generated without prompts. The API requests a password only if saved and default credentials fail.
-3. Uploads `bootloader.bin`, `partitions.bin`, and `amplifier.bin` via HTTP POST (`action=upload_file`) with a shared random transaction ID. Use that same ID for the flash request.
+3. Uploads `bootloader.bin`, `partitions.bin`, and `amplifier.bin` via HTTP POST (`action=upload_file`) with a shared random transaction ID. The API stages the files under `/tmp/jacktor-upload-<transaction>` and reuses the transaction ID for the flash request.
 4. Executes real-time flash streaming via `action=flash_firmware`:
-   - Jacktor API acquires exclusive port lock (`/data/local/tmp/jacktor_flashing.lock`).
+   - Jacktor API acquires exclusive port lock (`/tmp/jacktor_flashing.lock`).
    - Temporarily stops the `serial-bridge` daemon to free `/dev/ttyUSB0`.
    - Runs `esputil` strictly at **921,600 bps**, streaming byte-by-byte and percentage progress in real-time.
    - Releases the lock and restarts `serial-bridge`. The amplifier stays in standby until an explicit power command.
@@ -264,10 +233,10 @@ python3 tools/cmd.py /dev/ttyUSB0
 
 ---
 
-## 9. Android Module Installation & Live Sync
+## 9. Realme Bengal Module Installation & Live Sync
 
 ### Flashing via Magisk / APatch
-Transfer `build/jacktor-framework.zip` to the Android panel (via SCP or file transfer) and install:
+The following commands apply only to the RMX2195 release package. Transfer `build/jacktor-framework.zip` to the matching Realme panel before installation.
 ```bash
 # On Magisk:
 su -c 'magisk --install-module /data/local/tmp/jacktor-framework.zip'

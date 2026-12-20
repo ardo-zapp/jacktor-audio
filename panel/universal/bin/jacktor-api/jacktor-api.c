@@ -2046,7 +2046,7 @@ static void handle_action_flash_firmware(const char *port, int baud) {
     flash_log_append("[JACKTOR-FLASH] Preparing firmware flash from RAM (/tmp)...");
     flash_log_append("[JACKTOR-FLASH] Stopping serial-bridge...");
 
-    if (system("/data/adb/modules/jacktor-audio-framework/system/bin/serial-bridge stop >/dev/null 2>&1")) {
+    if (system("/data/adb/modules/jacktor-audio-framework-universal/system/bin/serial-bridge stop >/dev/null 2>&1")) {
         cleanup_staging_dir(dir);
         unlink(lock);
         flash_log_append("[JACKTOR-FLASH-ERROR] Bridge stop failed");
@@ -2056,7 +2056,7 @@ static void handle_action_flash_firmware(const char *port, int baud) {
     }
     usleep(800000);
 
-    const char *esputil_bin = "/data/adb/modules/jacktor-audio-framework/system/bin/esputil";
+    const char *esputil_bin = "/data/adb/modules/jacktor-audio-framework-universal/system/bin/esputil";
     if (access(esputil_bin, X_OK) != 0) {
         esputil_bin = "esputil";
     }
@@ -2082,7 +2082,7 @@ static void handle_action_flash_firmware(const char *port, int baud) {
         unlink(lock);
         flash_log_append("[JACKTOR-FLASH-ERROR] Failed to execute esputil flasher!");
         flash_status_write(0, "error", "ESP32", 16, "Failed to execute esputil flasher");
-        system("/data/adb/modules/jacktor-audio-framework/system/bin/serial-bridge start >/dev/null 2>&1 &");
+        system("/data/adb/modules/jacktor-audio-framework-universal/system/bin/serial-bridge start >/dev/null 2>&1 &");
         return;
     }
 
@@ -2158,7 +2158,7 @@ static void handle_action_flash_firmware(const char *port, int baud) {
     }
 
     // 4. Restart serial bridge daemon
-    system("/data/adb/modules/jacktor-audio-framework/system/bin/serial-bridge start >/dev/null 2>&1 &");
+    system("/data/adb/modules/jacktor-audio-framework-universal/system/bin/serial-bridge start >/dev/null 2>&1 &");
     usleep(500000);
 
     if (flash_ok) {
@@ -2256,7 +2256,7 @@ static void handle_action_stream(void) {
 /* Main CGI / CLI Entry Point                                                 */
 /* -------------------------------------------------------------------------- */
 int main(int argc, char **argv) {
-    setenv("PATH", "/data/adb/modules/jacktor-audio-framework/system/bin:/system/bin:/system/xbin:/data/adb/ap/bin:/sbin:/bin", 1);
+    setenv("PATH", "/data/adb/modules/jacktor-audio-framework-universal/system/bin:/system/bin:/system/xbin:/data/adb/ap/bin:/sbin:/bin", 1);
 
     char action[64] = "status";
     char val[256] = "";
@@ -2569,15 +2569,15 @@ int main(int argc, char **argv) {
     if (strcmp(action, "otg_mode") == 0) {
         const char *m = mode[0] ? mode : val;
         if (strcmp(m, "device") == 0 || strcmp(m, "peripheral") == 0 || strcmp(m, "gadget") == 0) {
-            int res = system("/data/adb/modules/jacktor-audio-framework/system/bin/otg-trigger device >/dev/null 2>&1");
+            int res = system("/data/adb/modules/jacktor-audio-framework-universal/system/bin/otg-trigger device >/dev/null 2>&1");
             (void)res;
             printf("{\"success\":true,\"message\":\"Device / Gadget Mode aktif\",\"usb_target_mode\":\"device\"}\n");
         } else if (strcmp(m, "auto") == 0) {
-            int res = system("/data/adb/modules/jacktor-audio-framework/system/bin/otg-trigger auto >/dev/null 2>&1");
+            int res = system("/data/adb/modules/jacktor-audio-framework-universal/system/bin/otg-trigger auto >/dev/null 2>&1");
             (void)res;
             printf("{\"success\":true,\"message\":\"Auto Mode aktif\",\"usb_target_mode\":\"auto\"}\n");
         } else {
-            int res = system("/data/adb/modules/jacktor-audio-framework/system/bin/otg-trigger host >/dev/null 2>&1");
+            int res = system("/data/adb/modules/jacktor-audio-framework-universal/system/bin/otg-trigger host >/dev/null 2>&1");
             (void)res;
             printf("{\"success\":true,\"message\":\"Host Mode aktif\",\"usb_target_mode\":\"host\"}\n");
         }
@@ -2713,7 +2713,7 @@ int main(int argc, char **argv) {
         if (*arg && strcmp(arg,"stop") && strcmp(arg,"start") && strcmp(arg,"sweep") &&
             strspn(arg,"0123456789. ") != strlen(arg)) return rejected();
         char tcmd[256];
-        snprintf(tcmd, sizeof(tcmd), "/data/adb/modules/jacktor-audio-framework/system/bin/audio-test %s >/dev/null 2>&1 &", mode[0] ? mode : (val[0] ? val : "start"));
+        snprintf(tcmd, sizeof(tcmd), "/data/adb/modules/jacktor-audio-framework-universal/system/bin/audio-test %s >/dev/null 2>&1 &", mode[0] ? mode : (val[0] ? val : "start"));
         int res = system(tcmd);
         (void)res;
         printf("{\"success\":true,\"message\":\"Audio test updated\"}\n");
@@ -2736,19 +2736,19 @@ int main(int argc, char **argv) {
 
     if (strncmp(action, "ssh_", 4) == 0) {
         if (strcmp(action, "ssh_start") == 0) {
-            int res = system("/data/adb/modules/jacktor-audio-framework/system/bin/opensshd.init start >/dev/null 2>&1");
+            int res = system("/data/adb/modules/jacktor-audio-framework-universal/system/bin/opensshd.init start >/dev/null 2>&1");
             (void)res;
             printf("{\"success\":true,\"message\":\"OpenSSH Server started\"}\n");
             return 0;
         }
         if (strcmp(action, "ssh_stop") == 0) {
-            int res = system("/data/adb/modules/jacktor-audio-framework/system/bin/opensshd.init stop >/dev/null 2>&1");
+            int res = system("/data/adb/modules/jacktor-audio-framework-universal/system/bin/opensshd.init stop >/dev/null 2>&1");
             (void)res;
             printf("{\"success\":true,\"message\":\"OpenSSH Server stopped\"}\n");
             return 0;
         }
         if (strcmp(action, "ssh_restart") == 0) {
-            int res = system("/data/adb/modules/jacktor-audio-framework/system/bin/opensshd.init restart >/dev/null 2>&1");
+            int res = system("/data/adb/modules/jacktor-audio-framework-universal/system/bin/opensshd.init restart >/dev/null 2>&1");
             (void)res;
             printf("{\"success\":true,\"message\":\"OpenSSH Server restarted\"}\n");
             return 0;
@@ -2770,7 +2770,7 @@ int main(int argc, char **argv) {
                 char scmd[256];
                 snprintf(scmd, sizeof(scmd),
                          "sed -i -E 's/^[# ]*Port [0-9]+/Port %d/' /data/adb/ssh/sshd_config; "
-                         "/data/adb/modules/jacktor-audio-framework/system/bin/opensshd.init restart >/dev/null 2>&1", p);
+                         "/data/adb/modules/jacktor-audio-framework-universal/system/bin/opensshd.init restart >/dev/null 2>&1", p);
                 int res = system(scmd);
                 (void)res;
                 printf("{\"success\":true,\"message\":\"SSH port changed to %d\",\"port\":%d}\n", p, p);
@@ -2817,7 +2817,7 @@ int main(int argc, char **argv) {
                         fwrite(dec_cfg, 1, dlen, cfp);
                         fclose(cfp);
                         chmod("/data/adb/ssh/sshd_config", 0600);
-                        int res = system("/data/adb/modules/jacktor-audio-framework/system/bin/opensshd.init restart >/dev/null 2>&1");
+                        int res = system("/data/adb/modules/jacktor-audio-framework-universal/system/bin/opensshd.init restart >/dev/null 2>&1");
                         (void)res;
                         printf("{\"success\":true,\"message\":\"sshd_config saved and server restarted\"}\n");
                         return 0;
@@ -2958,7 +2958,7 @@ int main(int argc, char **argv) {
     }
 
     if (strcmp(action, "otg_trigger") == 0) {
-        int res = system("/data/adb/modules/jacktor-audio-framework/system/bin/otg-trigger >/dev/null 2>&1 || (echo 0 > /sys/class/power_supply/usb/otg_switch 2>/dev/null; sleep 1; echo 1 > /sys/class/power_supply/usb/otg_switch 2>/dev/null)");
+        int res = system("/data/adb/modules/jacktor-audio-framework-universal/system/bin/otg-trigger >/dev/null 2>&1 || (echo 0 > /sys/class/power_supply/usb/otg_switch 2>/dev/null; sleep 1; echo 1 > /sys/class/power_supply/usb/otg_switch 2>/dev/null)");
         (void)res;
         printf("{\"success\":true,\"message\":\"OTG triggered successfully\"}\n");
         return 0;
@@ -3030,7 +3030,7 @@ int main(int argc, char **argv) {
                 (void)res;
             } else if (strcmp(mode_str, "auto") == 0) {
                 int is_amp_on = 0;
-                FILE *f = fopen("/data/adb/modules/jacktor-audio-framework/cache/telemetry.json", "r");
+                FILE *f = fopen("/data/adb/modules/jacktor-audio-framework-universal/cache/telemetry.json", "r");
                 if (f) {
                     char tbuf[4096];
                     size_t nr = fread(tbuf, 1, sizeof(tbuf) - 1, f);

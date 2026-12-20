@@ -8,14 +8,16 @@
 #include "kissfft/kiss_fftr.h"
 #include "esp_adc/adc_continuous.h"
 #include "hal/adc_types.h"
+#ifdef ESP_PLATFORM
+#include <esp_system.h>
 #include "soc/sens_struct.h"
 #include "soc/rtc_io_struct.h"
+#endif
 #include "esp_heap_caps.h"
 #include "driver/gpio.h"
 #include "esp_timer.h"
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
-#include <esp_log.h>
 #include <nvs.h>
 
 #include <algorithm>
@@ -248,6 +250,7 @@ bool setupAdc() {
   }
 
   // Disable ESP32 internal LNA (low-noise amp) and Hall sensor
+#ifdef ESP_PLATFORM
   // 1. Completely disconnect and power off internal Hall sensor from VP (GPIO 36) and VN (GPIO 39)
   RTCIO.hall_sens.xpd_hall = 0;
   RTCIO.hall_sens.hall_phase = 0;
@@ -287,6 +290,7 @@ bool setupAdc() {
   RTCIO.sensor_pads.sense1_fun_sel = 0;
   RTCIO.sensor_pads.sense1_fun_ie = 1;  // Input enable for digital reading
   RTCIO.sensor_pads.sense1_hold = 0;
+#endif
 
   if (!fftCfg) {
     fftCfg = kiss_fftr_alloc(kSampleBlock, 0, nullptr, nullptr);

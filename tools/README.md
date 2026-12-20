@@ -8,7 +8,7 @@ This directory contains the automation build engines, interactive telemetry TUI 
 
 | Tool | Target Environment | Description |
 | :--- | :--- | :--- |
-| **[`build.py`](build.py)** | Linux Host | **Unified Project Build Engine**: Compiles the KPM kernel driver (`usb-serial.kpm`), all ARM64 native binaries ([`panel/realme-bengal/bin/`](../panel/realme-bengal/bin/): `jacktor-api`, `serial-bridge`, `esputil`, `socat`, etc.), ESP32 firmware (`amplifier.bin`), and packages the Android root framework module (`jacktor-framework.zip`) into `/build/`. |
+| **[`build.py`](build.py)** | Linux Host | **Realme release and ESP32 build engine**: Compiles the KPM kernel driver (`usb-serial.kpm`), all ARM64 native binaries ([`panel/realme-bengal/bin/`](../panel/realme-bengal/bin/): `jacktor-api`, `serial-bridge`, `esputil`, `socat`, etc.), ESP32 firmware (`amplifier.bin`), and packages the Android root framework module (`jacktor-framework.zip`) into `/build/`. |
 | **[`jacktor_config.py`](jacktor_config.py)** | Linux, macOS, Windows | Fills missing settings in `tools/config/local_config.json` automatically and applies environment overrides at runtime. |
 | **[`auth_client.py`](auth_client.py)** | Linux, macOS, Windows | **Jacktor API Client & Crypto Engine**: High-performance HTTP client for Jacktor API (Port 80) with auto-generated machine-unique encrypted credential storage (`tools/config/credentials.enc`), LAN discovery, real-time SSE telemetry streaming, firmware uploading, and remote flashing control. |
 | **[`cmd.py`](cmd.py)** | Linux, macOS, Windows | **Interactive 3-Zone Curses TUI Monitor**: 20 Hz telemetry console, Dual Stereo 8/16/24/32/64-band KissFFT Spectrum Analyzer (`ana-page`), segmented LED VU meters, `factory-reset` (with `y/N` confirmation or `--yes`), direct Jacktor API streaming (`ApiSerialBridge` Port 80) or local USB, and live amplifier command dispatching. |
@@ -17,31 +17,20 @@ This directory contains the automation build engines, interactive telemetry TUI 
 | **[`discover.py`](discover.py)** | Host PC | **LAN Auto-Discovery Engine**: Detects the Android panel automatically via UDP broadcast beacons (Port 42424) and multi-subnet sweeps (HTTP Port 80), providing authenticated OpenSSH sessions (`SshSession`). |
 | **[`install_pio.py`](install_pio.py)** | Linux & Windows | **PlatformIO Core Installer**: Standalone script downloading official `get-platformio.py` and setting up the PlatformIO CLI toolchain. |
 | **[`run.sh`](run.sh)** | Linux / macOS | **Console Launcher**: Shell shortcut to launch `cmd.py`. |
+| [test_first_run.py](test_first_run.py) | Python host | Tests automatic configuration and API login using temporary files and a mock client. |
+| [aarch64-linux-musl-cross/](aarch64-linux-musl-cross/) | Linux host | Bundled ARM64 cross-toolchain used by the native and driver Makefiles. |
 
----
+## 2. Port and profile guide
 
-## 2. Port & Network Service Architecture
+| Port | Service | Availability |
+| --- | --- | --- |
+| 80/TCP | BusyBox HTTP, native CGI and SSE | Root modules |
+| 8080/TCP | Android USB Host HTTP and SSE | [Bridge](../panel/bridge/README.md) |
+| 7777/TCP | Local serial multiplexer | Root modules |
+| 22/TCP | SSH for sync | Requires a running SSH service |
+| 42424/UDP | Panel discovery beacon | Root module services |
 
-The Jacktor Audio platform operates on dedicated, non-overlapping ports:
-
-```
-+-------------------------------------------------------------------------+
-|                         JACKTOR NETWORK SERVICES                        |
-+------+-----------+-------------------------+----------------------------+
-| Port | Protocol  | Daemon / Service        | Purpose                    |
-+------+-----------+-------------------------+----------------------------+
-| 80   | HTTP(S)   | BusyBox httpd           | Unified WebUI (webroot/)   |
-|      |           | + CGI (/cgi-bin/jacktor-api) | & REST/SSE Telemetry API |
-| 7777 | TCP       | serial-bridge           | Raw UART Multiplexer       |
-| 22   | SSH       | opensshd (sshd)         | System Administration      |
-| 42424| UDP       | busybox nc (Beacon)     | Subnet Auto-Discovery     |
-+------+-----------+-------------------------+----------------------------+
-```
-
-> [!NOTE]
-> **No Port Collision**: The WebUI (static HTML/CSS/JS) and the Jacktor API (`/cgi-bin/jacktor-api`) share **Port 80** seamlessly through standard HTTP server CGI gateway architecture. There is no secondary HTTP daemon, eliminating port contention completely.
-
----
+The Bridge profile selects port 8080 for discovery, login and firmware transfer. Both servers accept the same login, command and telemetry actions.
 
 ## 3. Python Dependency Graph
 
@@ -81,7 +70,7 @@ graph TD
 
 ## 4. Unified Build Engine ([`build.py`](build.py))
 
-`build.py` orchestrates the compilation of all ecosystem components into `/build/`:
+Run examples below from the repository root. `build.py` builds the Realme Bengal release and ESP32 firmware under `build/`. Build the [Universal utilities](../panel/universal/bin/README.md) and [Android projects](../panel/README.md) separately. Reserve full ZIP packaging for public releases.
 1. **[1/4] KernelPatch Module Driver**: `panel/realme-bengal/kpm/usb-serial/` -> `build/usb-serial.kpm`
 2. **[2/4] Native ARM64 System Binaries**: All tools in `panel/realme-bengal/bin/` (`jacktor-api`, `serial-bridge`, `esputil`, `socat`, `amp-status`, etc.) compiled via Musl AArch64 toolchain, installed to module `system/bin/`, and mirrored to `/build/`.
 3. **[3/4] Amplifier Firmware**: `firmware/amplifier/` -> `build/amplifier.bin` (via PlatformIO).
@@ -102,7 +91,9 @@ python3 tools/build.py --api-only      # Only jacktor-api binary
 python3 tools/build.py --esputil-only  # Only esputil ARM64 binary
 python3 tools/build.py --bridge-only   # Only serial-bridge ARM64 binary
 python3 tools/build.py --fw-only       # Only ESP32 amplifier.bin firmware
-python3 tools/build.py --module-only   # Only Android framework module ZIP
+python3 tools/build.py --module-only   # Public release packaging only
+python3 tools/build.py --target universal --bin-only
+python3 tools/build.py --target universal --kpm-only
 ```
 
 ---
@@ -144,9 +135,9 @@ Compiles and flashes the ESP32 firmware strictly at 921,600 bps with safety prot
   - Default: Automatically compiles firmware, then uploads to chosen target.
   - `--build-only` (`-b`): Compile firmware only without uploading.
   - `--upload-only` (`-u`): Upload pre-built binaries without recompiling.
-- **Strict 921,600 bps Baud Rate**: Flashing is performed strictly at 921,600 bps with 100% reliable ROM sync via optimized hardware auto-reset timing in `esputil`.
+- **Strict 921,600 bps Baud Rate**: Flashing is performed strictly at 921,600 bps using `esputil` on the rooted panel.
 - **Real-Time Progress Display**: Streams flash progress byte-by-byte and percentage in real-time identical to a direct local USB flash.
-- **Automatic Bridge & Lock Coordination**: The Jacktor API automatically holds `/data/local/tmp/jacktor_flashing.lock`, suspends `serial-bridge`, flashes via `esputil`, and restarts `serial-bridge` once complete.
+- **Automatic Bridge & Lock Coordination**: The Jacktor API automatically holds `/tmp/jacktor_flashing.lock`, suspends `serial-bridge`, flashes via `esputil`, and restarts `serial-bridge` once complete.
 
 ### CLI Usage:
 ```bash
@@ -165,6 +156,9 @@ python3 tools/upload.py -u
 python3 tools/upload.py panel
 python3 tools/upload.py panel --upload-only
 
+# Experimental Android USB Host Bridge, classic ESP32 only
+python3 tools/upload.py panel --profile bridge
+
 # Flashing via direct local USB port:
 python3 tools/upload.py usb
 python3 tools/upload.py usb --upload-only
@@ -174,7 +168,9 @@ python3 tools/upload.py usb --upload-only
 
 ## 7. Live Framework & BusyBox Synchronizer ([`sync_module.py`](sync_module.py))
 
-Unifies differential file synchronization and BusyBox NDK applet management for active development without flashing ZIPs or rebooting:
+The default target is `realme-bengal`. The `--target universal` option selects the [Universal module](../panel/universal/README.md#build-and-deployment) and verifies its installed ID before sync. The `--target bridge` option prints APK build instructions only.
+
+For a compatible Realme panel, the synchronizer performs the following steps over SSH.
 - Pushes only modified files to `/data/adb/modules/jacktor-audio-framework/`.
 - Excludes `META-INF` installer files from being synced to live device.
 - Automatic fallback from rsync to streaming SCP if rsync is not available on the target device.
@@ -184,15 +180,22 @@ Unifies differential file synchronization and BusyBox NDK applet management for 
 ### CLI Usage:
 ```bash
 # Synchronize modified module files:
-python3 tools/sync_module.py [PANEL_IP]
+python3 tools/sync_module.py
+python3 tools/sync_module.py --target universal
 
 # Force full re-sync of all module files:
-python3 tools/sync_module.py [PANEL_IP] --force
+python3 tools/sync_module.py --force
 
 # Sync BusyBox NDK binary and re-generate symlinks:
-python3 tools/sync_module.py [PANEL_IP] --busybox
+python3 tools/sync_module.py --busybox
 ```
 
+
+## First-run tests
+
+```bash
+python3 -m unittest discover -s tools -p test_first_run.py
+```
 
 ## Transport and credentials
 

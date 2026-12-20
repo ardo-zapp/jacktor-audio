@@ -14,6 +14,7 @@ typedef enum {
 typedef enum {
     ADC_CHANNEL_0 = 0,
     ADC_CHANNEL_3 = 3,
+    ADC_CHANNEL_6 = 6,
 } adc_channel_t;
 
 typedef enum {
@@ -37,6 +38,7 @@ typedef struct {
     uint32_t conv_frame_size;
     struct {
         uint32_t flush_conv_frame_data: 1;
+        unsigned flush_pool : 1;
     } flags;
 } adc_continuous_handle_cfg_t;
 
@@ -99,7 +101,7 @@ inline esp_err_t adc_continuous_read(adc_continuous_handle_t handle, uint8_t *bu
         adc_digi_output_data_t *p = (adc_digi_output_data_t*)buf;
         size_t count = length / sizeof(adc_digi_output_data_t);
         for (size_t i = 0; i < count; i++) {
-            p[i].type1.channel = (i % 2 == 0) ? ADC_CHANNEL_0 : ADC_CHANNEL_3;
+            p[i].type1.channel = (i % 2 == 0) ? ADC_CHANNEL_6 : ADC_CHANNEL_3;
             p[i].type1.data = 2048;
         }
     }

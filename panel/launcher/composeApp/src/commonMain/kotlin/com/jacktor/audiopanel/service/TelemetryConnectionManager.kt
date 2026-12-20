@@ -8,12 +8,14 @@ import com.jacktor.audiopanel.platform.PlatformContext
 import com.jacktor.audiopanel.platform.PlatformLogger
 import com.jacktor.audiopanel.repository.AmplifierRepository
 import io.ktor.client.request.header
-import io.ktor.client.request.post
+import io.ktor.client.request.forms.submitForm
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.parameters
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.withTimeoutOrNull
 import io.ktor.client.request.prepareGet
-import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsChannel
-import io.ktor.http.ContentType
-import io.ktor.http.contentType
 import io.ktor.http.isSuccess
 import io.ktor.utils.io.readLine
 import kotlinx.coroutines.CoroutineScope
@@ -60,7 +62,14 @@ class TelemetryConnectionManager(
     )
     val apiBaseUrl: StateFlow<String> = _apiBaseUrl.asStateFlow()
 
-    private var lastRxMs = 0L
+    private val lastRxMs = MutableStateFlow(0L)
+    private var watchdog: Job? = null
+
+    private fun invalidateTelemetry() {
+        _isAmpAlive.value = false
+        _isUsbPresent.value = false
+        repository.markStale()
+    }
 
     fun updateApiBaseUrl(newUrl: String) {
         val cleaned = newUrl.trim().trimEnd('/').ifEmpty { AppConfig.DEFAULT_API_BASE_URL }
@@ -71,43 +80,61 @@ class TelemetryConnectionManager(
 
     fun start() {
         if (connJob?.isActive == true) return
+        watchdog?.cancel()
+        watchdog = scope.launch {
+            while (isActive) {
+                delay(250)
+                if (_isAmpAlive.value && PlatformClock.nowMs() - lastRxMs.value > 5000L) {
+                    invalidateTelemetry()
+                }
+            }
+        }
         connJob = scope.launch {
+            var triedDefault = false
             while (isActive) {
                 val base = _apiBaseUrl.value.trimEnd('/')
                 try {
                     _statusMessage.value = "Connecting $base..."
+                    if (!triedDefault && ctx.sessionStore.getAuthToken(base) == null &&
+                        base in listOf(AppConfig.DEFAULT_API_BASE_URL, AppConfig.DEFAULT_BRIDGE_BASE_URL)) {
+                        triedDefault = !ctx.sessionStore.login(ctx.httpClient, base, AppConfig.DEFAULT_USERNAME, AppConfig.DEFAULT_PASSWORD)
+                    }
                     connectSse(base)
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     PlatformLogger.d(tag, "SSE error: ${e.message}")
                     _isConnected.value = false
                 }
 
-                if (isActive && ctx.socketClient.isSupported) {
+                if (!isActive) break
+                _isConnected.value = false
+                _connectionMode.value = null
+                if (base == AppConfig.DEFAULT_API_BASE_URL && ctx.socketClient.isSupported) {
                     try {
                         _statusMessage.value = "Fallback TCP :${AppConfig.DEFAULT_SERIAL_BRIDGE_PORT}..."
-                        connectTcpFallback()
+                        withTimeoutOrNull(10000) { connectTcpFallback() }
                     } catch (e: Exception) {
                         PlatformLogger.d(tag, "TCP fallback error: ${e.message}")
                     }
                 }
 
-                if (PlatformClock.nowMs() - lastRxMs > 5000L) {
-                    _isAmpAlive.value = false
-                    _isUsbPresent.value = false
-                    repository.markStale()
-                }
+                if (!isActive) break
+                _isConnected.value = false
+                _connectionMode.value = null
                 delay(1500)
             }
         }
     }
 
     fun refreshConnection() {
-        connJob?.cancel()
-        connJob = null
+        stop()
         start()
     }
 
     fun stop() {
+        watchdog?.cancel()
+        invalidateTelemetry()
         connJob?.cancel()
         connJob = null
         _isConnected.value = false
@@ -122,6 +149,10 @@ class TelemetryConnectionManager(
             header("Cache-Control", "no-cache")
             if (!token.isNullOrBlank()) header("X-Jacktor-Token", token)
         }.execute { response ->
+            if (response.status.value == 401 || response.headers["Content-Type"]?.startsWith("text/plain") == true) {
+                ctx.sessionStore.clearAuthToken(baseUrl)
+                error("Session expired. Sign in from Settings.")
+            }
             if (!response.status.isSuccess()) {
                 _statusMessage.value = "HTTP ${response.status.value}"
                 throw IllegalStateException("SSE HTTP ${response.status.value}")
@@ -130,8 +161,8 @@ class TelemetryConnectionManager(
             _connectionMode.value = ConnectionMode.API_SSE
             _statusMessage.value = "SSE Connected"
             val channel = response.bodyAsChannel()
-            while (scope.isActive && !channel.isClosedForRead) {
-                val line = channel.readLine() ?: break
+            while (currentCoroutineContext().isActive && !channel.isClosedForRead) {
+                val line = withTimeoutOrNull(6000) { channel.readLine() } ?: break
                 handleIncomingLine(line)
             }
         }
@@ -140,10 +171,10 @@ class TelemetryConnectionManager(
     private suspend fun connectTcpFallback() {
         val host = ctx.storage.getString("sb_tcp_host", AppConfig.DEFAULT_SERIAL_BRIDGE_HOST)
         val port = ctx.storage.getInt("sb_tcp_port", AppConfig.DEFAULT_SERIAL_BRIDGE_PORT)
-        _isConnected.value = true
-        _connectionMode.value = ConnectionMode.SERIAL_BRIDGE_TCP
-        _statusMessage.value = "TCP :$port"
         ctx.socketClient.readTcpLines(host, port).collect { line ->
+            _isConnected.value = true
+            _connectionMode.value = ConnectionMode.SERIAL_BRIDGE_TCP
+            _statusMessage.value = "TCP :$port"
             handleIncomingLine(line)
         }
     }
@@ -153,30 +184,33 @@ class TelemetryConnectionManager(
         if (trimmed.isEmpty() || trimmed.startsWith(":")) return
         val payload = if (trimmed.startsWith("data:")) trimmed.removePrefix("data:").trim() else trimmed
         val packet = TelemetryParser.parseLine(payload) ?: return
-        lastRxMs = PlatformClock.nowMs()
+        repository.processPacket(packet)
+        if (packet.rt == null && packet.hz1 == null) return
+        lastRxMs.value = PlatformClock.nowMs()
         _isAmpAlive.value = true
         _isUsbPresent.value = true
-        repository.processPacket(packet)
     }
 
     fun sendCommand(rawCommand: String) {
+        val base = _apiBaseUrl.value
         scope.launch {
-            val base = _apiBaseUrl.value.trimEnd('/')
-            val sentViaApi = try {
-                val token = ctx.sessionStore.getAuthToken(base)
-                val res = ctx.httpClient.post("$base/cgi-bin/jacktor-api?action=send_cmd") {
-                    contentType(ContentType.Application.Json)
-                    if (!token.isNullOrBlank()) header("X-Jacktor-Token", token)
-                    setBody(rawCommand)
+            try {
+                if (_connectionMode.value == ConnectionMode.SERIAL_BRIDGE_TCP && base == AppConfig.DEFAULT_API_BASE_URL) {
+                    val host = ctx.storage.getString("sb_tcp_host", AppConfig.DEFAULT_SERIAL_BRIDGE_HOST)
+                    val port = ctx.storage.getInt("sb_tcp_port", AppConfig.DEFAULT_SERIAL_BRIDGE_PORT)
+                    if (!ctx.socketClient.sendTcpLine(host, port, rawCommand)) error("TCP command failed")
+                    return@launch
                 }
-                res.status.isSuccess()
-            } catch (_: Exception) {
-                false
-            }
-            if (!sentViaApi && ctx.socketClient.isSupported) {
-                val host = ctx.storage.getString("sb_tcp_host", AppConfig.DEFAULT_SERIAL_BRIDGE_HOST)
-                val port = ctx.storage.getInt("sb_tcp_port", AppConfig.DEFAULT_SERIAL_BRIDGE_PORT)
-                ctx.socketClient.sendTcpLine(host, port, rawCommand)
+                val token = ctx.sessionStore.getAuthToken(base) ?: error("Sign in from Settings")
+                val res = ctx.httpClient.submitForm("$base/cgi-bin/jacktor-api", parameters {
+                    append("action", "amp_cmd")
+                    append("cmd", rawCommand)
+                }) { header("X-Jacktor-Token", token) }
+                if (!res.status.isSuccess() || TelemetryParser.parsePanelStatus(res.bodyAsText())?.success != true) {
+                    error("Command rejected by panel")
+                }
+            } catch (e: Exception) {
+                _statusMessage.value = e.message ?: "Command failed"
             }
         }
     }

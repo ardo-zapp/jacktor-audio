@@ -3,6 +3,7 @@ package com.jacktor.audiobridge.usb
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import com.jacktor.audiobridge.flash.RomPort
 import android.hardware.usb.UsbConstants
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbDeviceConnection
@@ -35,7 +36,7 @@ data class UsbConnectionState(
 /**
  * Pure Non-Root Android USB Host serial driver supporting CP210x, CH340/CH341, FTDI, PL2303, and CDC-ACM.
  */
-class UsbSerialManager(private val context: Context) {
+class UsbSerialManager(private val context: Context) : RomPort {
     companion object {
         const val ACTION_USB_PERMISSION = "com.jacktor.audiobridge.USB_PERMISSION"
         const val DEFAULT_BAUD = 921600
@@ -54,6 +55,13 @@ class UsbSerialManager(private val context: Context) {
     fun listSupportedDevices(): List<Pair<UsbDevice, UsbChipType>> {
         return usbManager.deviceList.values.mapNotNull { dev ->
             detectChip(dev)?.let { dev to it }
+        }
+    }
+
+    fun isAttached(): Boolean {
+        val current = state.value
+        return usbManager.deviceList.values.any {
+            it.vendorId == current.vendorId && it.productId == current.productId
         }
     }
 
@@ -120,7 +128,12 @@ class UsbSerialManager(private val context: Context) {
         outEndpoint = epOut
         activeChip = chip
 
-        initChip(chip, baudRate)
+        try {
+            initChip(chip, baudRate)
+        } catch (e: Exception) {
+            close()
+            return Result.failure(e)
+        }
 
         val newState = UsbConnectionState(
             connected = true,
@@ -134,31 +147,37 @@ class UsbSerialManager(private val context: Context) {
         return Result.success(newState)
     }
 
+    private fun UsbDeviceConnection.transfer(type: Int, request: Int, value: Int, index: Int, data: ByteArray?, size: Int, timeout: Int) {
+        check(controlTransfer(type, request, value, index, data, size, timeout) == size) {
+            "USB adapter rejected request $request"
+        }
+    }
+
     private fun initChip(chip: UsbChipType, baudRate: Int) {
         val conn = connection ?: return
         when (chip) {
             UsbChipType.CP210X -> {
-                conn.controlTransfer(0x41, 0x00, 0x0001, 0, null, 0, 300) // IFC_ENABLE
-                conn.controlTransfer(0x41, 0x03, 0x0800, 0, null, 0, 300) // 8N1
+                conn.transfer(0x41, 0x00, 0x0001, 0, null, 0, 300) // IFC_ENABLE
+                conn.transfer(0x41, 0x03, 0x0800, 0, null, 0, 300) // 8N1
             }
             UsbChipType.CH34X -> {
-                conn.controlTransfer(0x40, 0xA1, 0x0000, 0x0000, null, 0, 300)
+                conn.transfer(0x40, 0xA1, 0x0000, 0x0000, null, 0, 300)
             }
             UsbChipType.FTDI -> {
-                conn.controlTransfer(0x40, 0x00, 0x0000, 0, null, 0, 300) // Reset
+                conn.transfer(0x40, 0x00, 0x0000, 0, null, 0, 300) // Reset
             }
             else -> Unit
         }
         setBaudRate(baudRate)
     }
 
-    fun setBaudRate(baudRate: Int) {
+    override fun setBaudRate(baudRate: Int) {
         val conn = connection ?: return
         val chip = activeChip ?: return
         when (chip) {
             UsbChipType.CP210X -> {
                 val buf = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(baudRate).array()
-                conn.controlTransfer(0x41, 0x1E, 0, 0, buf, 4, 300)
+                conn.transfer(0x41, 0x1E, 0, 0, buf, 4, 300)
             }
             UsbChipType.CH34X -> {
                 val factor = when (baudRate) {
@@ -168,8 +187,8 @@ class UsbSerialManager(private val context: Context) {
                     921600 -> 0xF307
                     else -> 0xCC03
                 }
-                conn.controlTransfer(0x40, 0x9A, 0x1312, factor, null, 0, 300)
-                conn.controlTransfer(0x40, 0x9A, 0x0F2C, 0x0000, null, 0, 300)
+                conn.transfer(0x40, 0x9A, 0x1312, factor, null, 0, 300)
+                conn.transfer(0x40, 0x9A, 0x0F2C, 0x0000, null, 0, 300)
             }
             UsbChipType.FTDI -> {
                 val divisor = when (baudRate) {
@@ -179,60 +198,71 @@ class UsbSerialManager(private val context: Context) {
                     921600 -> 0x8003
                     else -> 0x001A
                 }
-                conn.controlTransfer(0x40, 0x03, divisor, 0, null, 0, 300)
+                conn.transfer(0x40, 0x03, divisor, 0, null, 0, 300)
             }
             UsbChipType.PL2303 -> {
                 val buf = ByteBuffer.allocate(7).order(ByteOrder.LITTLE_ENDIAN)
                     .putInt(baudRate).put(0).put(0).put(8).array()
-                conn.controlTransfer(0x21, 0x20, 0, 0, buf, 7, 300)
+                conn.transfer(0x21, 0x20, 0, 0, buf, 7, 300)
             }
             UsbChipType.CDC_ACM -> {
                 val buf = ByteBuffer.allocate(7).order(ByteOrder.LITTLE_ENDIAN)
                     .putInt(baudRate).put(0).put(0).put(8).array()
-                conn.controlTransfer(0x21, 0x20, 0, 0, buf, 7, 300)
+                conn.transfer(0x21, 0x20, 0, 0, buf, 7, 300)
             }
         }
         _state.value = _state.value.copy(baudRate = baudRate)
     }
 
-    fun setDtrRts(dtr: Boolean, rts: Boolean) {
+    override fun setDtrRts(dtr: Boolean, rts: Boolean) {
         val conn = connection ?: return
         when (activeChip) {
             UsbChipType.CP210X -> {
                 var value = 0x0300 // Write DTR & RTS bits
                 if (dtr) value = value or 0x0001
                 if (rts) value = value or 0x0002
-                conn.controlTransfer(0x41, 0x07, value, 0, null, 0, 300)
+                conn.transfer(0x41, 0x07, value, 0, null, 0, 300)
             }
             UsbChipType.CH34X -> {
                 var value = 0
                 if (dtr) value = value or (1 shl 5)
                 if (rts) value = value or (1 shl 6)
-                conn.controlTransfer(0x40, 0xA4, value.inv() and 0xFFFF, 0, null, 0, 300)
+                conn.transfer(0x40, 0xA4, value.inv() and 0xFFFF, 0, null, 0, 300)
             }
             UsbChipType.FTDI -> {
                 var value = 0x0300 // High bytes enable DTR & RTS writes
                 if (dtr) value = value or 0x0001
                 if (rts) value = value or 0x0002
-                conn.controlTransfer(0x40, 0x01, value, 0, null, 0, 300)
+                conn.transfer(0x40, 0x01, value, 0, null, 0, 300)
             }
             UsbChipType.PL2303, UsbChipType.CDC_ACM -> {
                 var value = 0
                 if (dtr) value = value or 0x01
                 if (rts) value = value or 0x02
-                conn.controlTransfer(0x21, 0x22, value, 0, null, 0, 300)
+                conn.transfer(0x21, 0x22, value, 0, null, 0, 300)
             }
             null -> Unit
         }
     }
 
-    fun read(buffer: ByteArray, timeoutMs: Int = 200): Int {
+    override fun read(buffer: ByteArray, timeoutMs: Int): Int {
         val conn = connection ?: return -1
         val ep = inEndpoint ?: return -1
-        return conn.bulkTransfer(ep, buffer, buffer.size, timeoutMs)
+        val n = conn.bulkTransfer(ep, buffer, buffer.size, timeoutMs)
+        if (n <= 0 || activeChip != UsbChipType.FTDI) return n
+        // FTDI prefixes each USB packet with two modem status bytes.
+        var written = 0
+        for (offset in 0 until n step ep.maxPacketSize) {
+            val end = minOf(offset + ep.maxPacketSize, n)
+            if (end > offset + 2) {
+                buffer.copyInto(buffer, written, offset + 2, end)
+                written += end - offset - 2
+            }
+        }
+        return written
     }
 
-    fun write(data: ByteArray, timeoutMs: Int = 500): Int {
+    override fun write(data: ByteArray, timeoutMs: Int): Int {
         val conn = connection ?: return -1
         val ep = outEndpoint ?: return -1
         return conn.bulkTransfer(ep, data, data.size, timeoutMs)

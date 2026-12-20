@@ -1,6 +1,6 @@
 # Jacktor Audio Framework - Systemless Module Suite
 
-This directory contains the root module suite for integrating the **Jacktor Audio Framework** into Android devices via standard root managers: **APatch**, **KernelSU**, and **Magisk**.
+This is the [Realme Bengal](../README.md) module tree. Other devices can use [Universal Root](../../universal/README.md) or [Android Bridge](../../bridge/README.md).
 
 ---
 
@@ -14,7 +14,7 @@ This directory contains the root module suite for integrating the **Jacktor Audi
 
 ## 2. Standard Module Architecture (`jacktor-audio-framework`)
 
-The module adheres to the official Android systemless root specification:
+The installer creates the CGI, BusyBox and SSH symlinks on the device. The repository stores the module under the following path.
 
 ```
 panel/realme-bengal/modul/
@@ -40,7 +40,7 @@ panel/realme-bengal/modul/
 
 ## 3. Centralized Configuration Directory (`config/`)
 
-All parameters, credentials, and persistent states are strictly consolidated under `config/`:
+The module combines checked-in configuration with device-local state. The [WebUI language files](jacktor-audio-framework/webroot/i18n/README.md) live in the dashboard assets. ESP32 amplifier settings live in NVS.
 
 | File | Purpose & Function |
 | :--- | :--- |
@@ -66,7 +66,7 @@ The module's background daemon executes upon Android boot completion and manages
 1. **Direct ALSA Bit-Perfect Audio Pipeline**: Bypasses Android's software mixing framework (**AudioFlinger**) and routes audio directly to ALSA hardware PCM nodes (`/dev/snd/pcmC*D*p`) up to **384 kHz / 32-bit**.
 2. **WebUI & Jacktor API Engine (Port 80)**: Launches BusyBox `httpd` serving the responsive WebUI (`webroot/`) and high-speed CGI REST/SSE endpoints (`/cgi-bin/jacktor-api`).
 3. **USB OTG Host State & Node Permissions**: Sets `/dev/ttyUSB0..7` permissions to `0666` and enforces host mode to bind the CP2102 serial bridge automatically.
-4. **Serial Telemetry Bridge (`socat` ARM64 Port 7777)**: Launches the background `serial-bridge` daemon multiplexing `/dev/ttyUSB0` at **921,600 bps** across TCP Port 7777 and PTY `/dev/ttyESP`.
+4. **Serial Telemetry Bridge (TCP port 7777)**: Launches the background `serial-bridge` daemon multiplexing `/dev/ttyUSB0` at **921,600 bps** across TCP Port 7777 and PTY `/dev/ttyESP`.
 
 ---
 
@@ -75,17 +75,13 @@ The module's background daemon executes upon Android boot completion and manages
 > [!WARNING]
 > **Do NOT Install Third-Party Audio Mods (Dolby Atmos, ViPER4Android, JamesDSP)**
 >
-> The Jacktor Audio Framework bypasses Android's **AudioFlinger** (`audioserver`) entirely, routing playback straight to the kernel ALSA audio drivers for bit-perfect fidelity.
->
-> Third-party audio mods depend on injecting effect libraries into AudioFlinger. Because AudioFlinger is bypassed, these mods **will not function (no-op)**.
->
-> Attempting to force audio through AudioFlinger to enable these mods destroys the bit-perfect pipeline, causing forced software downsampling (to 48 kHz / 16-bit), severe audio distortion, and buffer latency that ruins the real-time visual synchrony of the ESP32 FFT analyzer.
+> Direct ALSA playback bypasses AudioFlinger. Effects that rely on AudioFlinger cannot process this stream. Changing the playback route can introduce resampling and change latency.
 
 ---
 
 ## 6. Live Synchronization Without Reflashing (`tools/sync_module.py`)
 
-During development, differential synchronization can be performed over SSH without creating ZIP packages or rebooting:
+Run the following commands from the repository root during development. Sync preserves device credentials and settings. Only `httpd.conf`, `audio-deviceidle.xml` and `jitter-reducer-functions.shlib` are copied from `config/`.
 
 ```bash
 # Push modified files & restart WebUI if needed:

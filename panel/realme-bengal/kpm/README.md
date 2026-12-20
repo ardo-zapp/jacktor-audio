@@ -1,8 +1,12 @@
-# Jacktor Audio - Universal USB Serial Driver (`usb-serial.kpm`)
+# Realme Bengal CP210x USB serial driver
 
-A high-performance, multi-device, hotplug-safe KernelPatch Module (KPM) driver implementing native Linux TTY serial support (`/dev/ttyUSB0` through `/dev/ttyUSB7`) for Qualcomm Snapdragon 460 / 662 (Bengal - SM4250 / SM6115) running on Linux Kernel `4.19.152-perf+` (Android 14 GSI / Treble). Version: `1.0.0`.
+This driver targets the Realme C15 Qualcomm Edition Linux 4.19 kernel. See the [Universal GKI project](../../universal/README.md) for other kernels and the [USB Host app](../../bridge/README.md) for a userspace alternative.
 
----
+## Repository layout
+
+- [usb-serial/usb_serial.c](usb-serial/usb_serial.c) implements the TTY driver.
+- [usb-serial/Makefile](usb-serial/Makefile) builds the kernel module.
+- [The Realme module tree](../modul/jacktor-audio-framework/kpm/) holds the bundled binary.
 
 ## 1. Problem Statement & Motivation
 
@@ -114,7 +118,7 @@ CFLAGS = $(INCLUDE_FLAGS) -Wall -O2 -fno-PIC -mno-outline-atomics \
    ```
 
 ### Method 2: Bundled with Jacktor Audio Framework Module
-When building the project via the unified build script:
+For a Realme public release, run the packaging command from the repository root. For development, use `python3 tools/build.py --kpm-only` to build the driver alone.
 ```bash
 python3 tools/build.py
 ```
@@ -145,47 +149,13 @@ usb-serial: attached cp210x converter to /dev/ttyUSB0 (ep_in=0x81, ep_out=0x01)
 usb-serial: termios resolved at offset 0x140 (cflag=0x00001cb2)
 ```
 
-### Verify Default Baud Rate (115,200 bps)
+### UART settings
+
+The initial driver setting is 115,200 bps. The active amplifier link uses **921,600 bps, 8N1**. Inspect settings without changing them while the serial daemon owns the device.
+
 ```bash
-adb shell su -c 'stty -F /dev/ttyUSB0'
+adb shell su -c 'stty -F /dev/ttyUSB0 -a'
 ```
-Expected output:
-```
-speed 115200 baud; line = 0;
-hupcl clocal
--brkint -icrnl -imaxbel
--opost -onlcr
--isig -icanon -iexten -echo -echoe -echok -echoctl -echoke
-```
-
-### Test Dynamic Baud Rate Switching
-```bash
-# Switch to 9600 bps:
-adb shell su -c 'stty -F /dev/ttyUSB0 9600 && stty -F /dev/ttyUSB0'
-
-# Switch to 921600 bps (Jacktor Audio stream rate):
-adb shell su -c 'stty -F /dev/ttyUSB0 921600 && stty -F /dev/ttyUSB0'
-
-# Verify in dmesg:
-adb shell su -c 'dmesg | grep -E "baudrate set to"'
-```
-Expected dmesg logs:
-```
-usb-serial: ttyUSB0 baudrate set to 9600 bps
-usb-serial: ttyUSB0 baudrate set to 921600 bps
-```
-
-### Test Custom Framing (e.g. 7 Data Bits, Even Parity, 2 Stop Bits)
-```bash
-adb shell su -c 'stty -F /dev/ttyUSB0 cs7 parenb -parodd cstopb'
-adb shell su -c 'stty -F /dev/ttyUSB0 -a | grep -E "cs|par|stop"'
-```
-Expected output:
-```
-parenb -parodd -cmspar cs7 hupcl cstopb cread clocal -crtscts
-```
-
----
 
 ## 7. License
 This driver is an original work authored by **Ardo Zapp** for the Jacktor Audio Framework. It is distributed under the **GNU General Public License v2.0 or later (GPL-2.0-or-later)** to comply with Linux kernel module licensing requirements and prevent GPL license violations when hooking into kernel symbols.

@@ -6,12 +6,6 @@ import com.jacktor.audiopanel.model.MediaTrackInfo
 import com.jacktor.audiopanel.model.SerialBridgeStatus
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.cio.CIO
-import io.ktor.client.request.post
-import io.ktor.client.request.setBody
-import io.ktor.client.statement.bodyAsText
-import io.ktor.http.ContentType
-import io.ktor.http.contentType
-import io.ktor.http.isSuccess
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -74,33 +68,6 @@ class DesktopPlatformStorage : PlatformStorage {
     override fun putBoolean(key: String, value: Boolean) { props.setProperty(key, value.toString()); save() }
 }
 
-class DesktopPanelSessionStore(private val storage: PlatformStorage) : PanelSessionStore {
-    override fun getAuthToken(baseUrl: String): String? =
-        storage.getString("session_token", "").takeIf { it.isNotBlank() }
-
-    override fun saveAuthToken(token: String) = storage.putString("session_token", token)
-    override fun clearAuthToken() = storage.putString("session_token", "")
-
-    override suspend fun login(client: HttpClient, baseUrl: String, username: String, password: String): Boolean {
-        return try {
-            val res = client.post("${baseUrl.trimEnd('/')}/cgi-bin/jacktor-api?action=login") {
-                contentType(ContentType.Application.FormUrlEncoded)
-                setBody("username=$username&password=$password")
-            }
-            if (res.status.isSuccess()) {
-                val match = Regex("\"token\"\\s*:\\s*\"([^\"]+)\"").find(res.bodyAsText())
-                match?.groupValues?.getOrNull(1)?.let {
-                    saveAuthToken(it)
-                    return true
-                }
-            }
-            false
-        } catch (_: Exception) {
-            false
-        }
-    }
-}
-
 class DesktopLocalSocketClient : LocalSocketClient {
     override val isSupported: Boolean = true
 
@@ -156,7 +123,7 @@ class DesktopDeviceController : PlatformDeviceController {
 
 class DesktopPlatformContext : PlatformContext {
     override val storage: PlatformStorage = DesktopPlatformStorage()
-    override val sessionStore: PanelSessionStore = DesktopPanelSessionStore(storage)
+    override val sessionStore: PanelSessionStore = PanelSessionStore(storage)
     override val socketClient: LocalSocketClient = DesktopLocalSocketClient()
     override val deviceController: PlatformDeviceController = DesktopDeviceController()
     override val httpClient: HttpClient = createPlatformHttpClient()

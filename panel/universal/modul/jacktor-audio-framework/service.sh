@@ -26,17 +26,25 @@ fi
 
 # Conditional KPM verification (skip if kernel already provides /dev/ttyUSB*)
 has_native_usb_serial() {
-    for node in /dev/ttyUSB*; do [ -e "$node" ] && return 0; done
-    [ -r /proc/tty/drivers ] && grep -qiE "usbserial|ttyUSB" /proc/tty/drivers 2>/dev/null && return 0
-    [ -d /sys/bus/usb-serial ] || [ -d /sys/module/usbserial ] && return 0
-    for drv in ch341 cp210x ftdi_sio pl2303; do [ -d "/sys/bus/usb/drivers/$drv" ] && return 0; done
-    if [ -r /proc/config.gz ] && command -v zgrep >/dev/null 2>&1; then
-        zgrep -qE "^CONFIG_USB_SERIAL(=y|=m)" /proc/config.gz 2>/dev/null && return 0
+    # A generic usbserial core or an unrelated ttyUSB driver cannot bind CP210x.
+    if [ -d /sys/bus/usb/drivers/cp210x ] || [ -d /sys/module/cp210x ]; then
+        echo cp210x
+        return 0
+    fi
+    for node in /sys/class/tty/ttyUSB*/device/driver; do
+        case "$(readlink "$node" 2>/dev/null)" in
+            */cp210x|*/usb-serial-gki) echo cp210x; return 0 ;;
+        esac
+    done
+    if [ -r /proc/config.gz ] && command -v zgrep >/dev/null 2>&1 &&
+       zgrep -q '^CONFIG_USB_SERIAL_CP210X=y$' /proc/config.gz 2>/dev/null; then
+        echo built-in-cp210x
+        return 0
     fi
     return 1
 }
 
-if has_native_usb_serial; then
+if has_native_usb_serial >/dev/null; then
     log "[KPM-SKIP] Native /dev/ttyUSB* support active; skipping usb-serial.kpm."
 else
     KREL="$(uname -r 2>/dev/null)"
@@ -54,7 +62,7 @@ fi
 start_webui_server() {
     if [ -d "$MODDIR/webroot" ] && [ -x "$MODDIR/system/bin/busybox" ]; then
         for p in $(pidof busybox 2>/dev/null); do
-            grep -q "httpd" "/proc/$p/cmdline" 2>/dev/null && kill "$p" 2>/dev/null
+            grep -qF "$MODDIR/webroot" "/proc/$p/cmdline" 2>/dev/null && kill "$p" 2>/dev/null
         done
         sleep 1
         log "Starting WebUI server on port 80..."
@@ -69,20 +77,22 @@ start_serial_bridge() {
     fi
 }
 
+# Respect the same SSH opt-out as the Realme profile.
+if [ ! -f /data/adb/ssh/no-autostart ] && ! pidof sshd >/dev/null 2>&1; then
+    "$MODDIR/system/bin/opensshd.init" start >> "$LOG_FILE" 2>&1 || log "SSH startup failed"
+fi
 start_webui_server
 start_serial_bridge
 
 # Background watchdog (generic USB keepalive, httpd, serial-bridge, UDP 42424 beacon)
 (
     unset LD_PRELOAD
-    echo -1 > /sys/module/usbcore/parameters/autosuspend 2>/dev/null
     while true; do
         sleep 5
+        # Keep only the Silicon Labs adapter awake.
         for d in /sys/bus/usb/devices/*; do
-            if [ -f "$d/power/control" ] && [ "$(cat "$d/power/control" 2>/dev/null)" != "on" ]; then
-                echo on > "$d/power/control" 2>/dev/null
-                echo -1 > "$d/power/autosuspend_delay_ms" 2>/dev/null
-            fi
+            [ "$(cat "$d/idVendor" 2>/dev/null)" = "10c4" ] || continue
+            [ -w "$d/power/control" ] && echo on > "$d/power/control"
         done
 
         if ! pgrep -f "busybox httpd -p 80 " >/dev/null 2>&1; then
@@ -93,7 +103,7 @@ start_serial_bridge
         fi
 
         IP_WLAN="$(ip -4 addr show wlan0 2>/dev/null | grep -oE 'inet [0-9.]+' | awk '{print $2}')"
-        if [ -n "$IP_WLAN" ]; then
+        if [ -n "$IP_WLAN" ] && pidof sshd >/dev/null 2>&1; then
             MODEL="$(getprop ro.product.model 2>/dev/null | tr ' ' '_')"
             echo -n "JACKTOR_AUDIO_PANEL:$IP_WLAN:22:${MODEL:-Generic_Android}" | "$MODDIR/system/bin/busybox" nc -u -w1 -b 255.255.255.255 42424 >/dev/null 2>&1
         fi

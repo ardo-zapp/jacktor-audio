@@ -35,7 +35,7 @@ BEACON_PORT = DEFAULT_BEACON_PORT
 DEFAULT_SSH_USER = DEFAULT_USERNAME
 
 def get_local_subnets():
-    """Returns a list of local IPv4 subnet base strings, e.g. ['192.168.0.', '192.168.1.']."""
+    """Returns a list of local IPv4 subnet base strings, for active interfaces."""
     subnets = set()
     try:
         # Route-based subnet detection on Linux
@@ -55,7 +55,8 @@ def get_local_subnets():
     # Fallback to connected UDP socket method
     try:
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        s.connect(("8.8.8.8", 80))
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        s.connect(("<broadcast>", DEFAULT_BEACON_PORT))
         local_ip = s.getsockname()[0]
         s.close()
         dots = local_ip.split(".")
@@ -64,19 +65,9 @@ def get_local_subnets():
     except Exception:
         pass
 
-    # Always include adjacent common home network subnets (192.168.0. / 192.168.1.)
-    # because dual-band routers, repeaters, or APs frequently route between 192.168.0.x and 192.168.1.x
-    if any(s.startswith("192.168.") for s in subnets):
-        subnets.add("192.168.0.")
-        subnets.add("192.168.1.")
-
-    # Standard fallback if nothing found
-    if not subnets:
-        subnets.add("192.168.1.")
-        subnets.add("192.168.0.")
     return sorted(list(subnets))
 
-def verify_jacktor_ip(ip: str, timeout: float = 0.5) -> bool:
+def verify_jacktor_ip(ip: str, timeout: float = 0.5, port: int = DEFAULT_HTTP_PORT) -> bool:
     """Verifies that the target IP is indeed the Jacktor Audio Panel."""
     import ipaddress
     try:
@@ -86,7 +77,7 @@ def verify_jacktor_ip(ip: str, timeout: float = 0.5) -> bool:
     if address.is_loopback or address.is_unspecified or address.is_multicast or address.is_reserved:
         return False
     # Method 1: Check native Jacktor API
-    url = f"http://{ip}/cgi-bin/jacktor-api?action=status"
+    url = f"http://{ip}:{port}/cgi-bin/jacktor-api?action=auth_check"
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "JacktorDiscovery/1.0"})
         with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -99,7 +90,7 @@ def verify_jacktor_ip(ip: str, timeout: float = 0.5) -> bool:
     # Method 2: Check WebUI login.html or index.html
     for page in ["/login.html", "/index.html"]:
         try:
-            req = urllib.request.Request(f"http://{ip}{page}", headers={"User-Agent": "JacktorDiscovery/1.0"})
+            req = urllib.request.Request(f"http://{ip}:{port}{page}", headers={"User-Agent": "JacktorDiscovery/1.0"})
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 content = resp.read().decode("utf-8", errors="ignore").lower()
                 if "jacktor" in content or "audio panel" in content:
@@ -136,20 +127,20 @@ def listen_udp_beacon(timeout: float = 0.5) -> str:
         sock.close()
     return ""
 
-def _probe_host(ip: str) -> str:
+def _probe_host(ip: str, port: int = DEFAULT_HTTP_PORT) -> str:
     # First fast TCP check on HTTP API port
     try:
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         s.settimeout(0.25)
-        res = s.connect_ex((ip, DEFAULT_HTTP_PORT))
+        res = s.connect_ex((ip, port))
         s.close()
-        if res == 0 and verify_jacktor_ip(ip, timeout=0.4):
+        if res == 0 and verify_jacktor_ip(ip, timeout=0.4, port=port):
             return ip
     except Exception:
         pass
     return ""
 
-def scan_subnets(max_workers: int = 64) -> str:
+def scan_subnets(max_workers: int = 64, port: int = DEFAULT_HTTP_PORT) -> str:
     """Fast concurrent subnet sweep scanning for Jacktor Audio WebUI signature."""
     subnets = get_local_subnets()
     candidates = []
@@ -158,7 +149,7 @@ def scan_subnets(max_workers: int = 64) -> str:
             candidates.append(f"{subnet}{i}")
 
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
-        futures = {executor.submit(_probe_host, ip): ip for ip in candidates}
+        futures = {executor.submit(_probe_host, ip, port): ip for ip in candidates}
         for future in as_completed(futures):
             res = future.result()
             if res:
@@ -184,7 +175,7 @@ def set_cached_ip(ip: str):
     except Exception:
         pass
 
-def discover_jacktor_panel(interactive: bool = True) -> str:
+def discover_jacktor_panel(interactive: bool = True, port: int = DEFAULT_HTTP_PORT) -> str:
     """
     Main discovery entrypoint:
     1. Tests cached IP.
@@ -195,20 +186,20 @@ def discover_jacktor_panel(interactive: bool = True) -> str:
     # 1. Fast Cache Check
     cached_ip = get_cached_ip()
     if cached_ip:
-        if verify_jacktor_ip(cached_ip, timeout=0.5):
+        if verify_jacktor_ip(cached_ip, timeout=0.5, port=port):
             return cached_ip
 
     print("[DISCOVERY] Mendeteksi IP Panel Android Jacktor Audio di jaringan...", end="", flush=True)
 
     # 2. UDP Beacon
     beacon_ip = listen_udp_beacon(timeout=0.6)
-    if beacon_ip and verify_jacktor_ip(beacon_ip, timeout=0.5):
+    if beacon_ip and verify_jacktor_ip(beacon_ip, timeout=0.5, port=port):
         print(f" [OK: Beacon ({beacon_ip})]")
         set_cached_ip(beacon_ip)
         return beacon_ip
 
     # 3. Subnet Sweep
-    scanned_ip = scan_subnets(max_workers=64)
+    scanned_ip = scan_subnets(max_workers=64, port=port)
     if scanned_ip:
         print(f" [OK: Subnet Scan ({scanned_ip})]")
         set_cached_ip(scanned_ip)
@@ -223,7 +214,7 @@ def discover_jacktor_panel(interactive: bool = True) -> str:
         try:
             manual_ip = input("Masukkan IP Panel Android secara manual (atau Enter untuk batal): ").strip()
             if manual_ip:
-                if verify_jacktor_ip(manual_ip, timeout=1.0):
+                if verify_jacktor_ip(manual_ip, timeout=1.0, port=port):
                     print(f"[OK] Terverifikasi Jacktor Audio di {manual_ip}")
                     set_cached_ip(manual_ip)
                     return manual_ip

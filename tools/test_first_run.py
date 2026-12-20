@@ -43,6 +43,20 @@ class FirstRunTest(unittest.TestCase):
             if os.name == "posix":
                 self.assertEqual(path.stat().st_mode & 0o777, 0o600)
 
+    def test_bridge_uses_selected_port_and_separate_session(self):
+        client = auth_client.JacktorApiClient
+        config.save_local_config({"username": "test"})
+        client.save_credentials({"host": "panel.invalid", "port": 80,
+                                 "token": "native-token", "password": "native-only"})
+        with patch.object(auth_client, "discover_jacktor_panel", return_value="panel.invalid") as discover, \
+                patch.object(client, "login", return_value=True) as login, \
+                patch.object(client, "check_auth", side_effect=AssertionError("Wrong token")):
+            bridge = client.authenticate(port=8080, interactive=False)
+        discover.assert_called_once_with(interactive=False, port=8080)
+        login.assert_called_once_with("test", "example")
+        self.assertEqual(bridge.port, 8080)
+        self.assertEqual(client.load_saved_credentials()["port"], 8080)
+
     def test_partial_settings_and_transient_overrides(self):
         config.save_local_config({"http_port": 8080, "username": "custom"})
         with patch.dict(os.environ, JACKTOR_HTTP_PORT="8081"):

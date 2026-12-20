@@ -115,7 +115,7 @@ static void applyRelay(bool on) {
 }
 
 static void applySpeakerPower() {
-  if (powerIsInitializing()) return; // Step 5 owns the speaker output during self-test.
+  if (powerIsInitializing()) return; // Step 4 owns the speaker output during self-test.
   const bool shouldHwOn = relayOn && spkPwr && smpsQualified && !smpsFault.active &&
                           !protectFaultLatched && !safeModeActive && !otpLatched;
   powerHwSetSpeakerPins(shouldHwOn);
@@ -140,24 +140,7 @@ void powerIsolateSpeaker() {
 }
 
 void powerTripSmps(SmpsFaultCause cause) {
-  if (runtimeBypassActive) {
-    if (smpsFault.latched && smpsFault.active && smpsFault.cause == cause) return;
-    const char* message = smpsFaultError(cause);
-    smpsFault = {cause, true, true, powerIsInitializing() ? SmpsFaultPhase::Startup : SmpsFaultPhase::Runtime};
-    powerHwSetSpeakerPins(false);
-    spkHwOn = false;
-    stateSetLastFault(message);
-    if (powerIsInitializing() && stateSelfTestGetCurrentStep() == 3) {
-      stateSelfTestAbortSmps(message, nullptr);
-    } else {
-      const auto smpsSample = sensorsGetVoltage(ADS_CHANNEL_SMPS);
-      char warnDiag[96];
-      snprintf(warnDiag, sizeof(warnDiag), "%s (BYPASS: v_smps=%.2fV)",
-               message ? message : "smps_fault", smpsSample.volts);
-      commsLog("warn", warnDiag);
-    }
-    return;
-  }
+  // Diagnostic Bluetooth bypass must never suppress a supply trip.
   const bool startup = powerIsInitializing();
   smpsFault = {cause, true, true, startup ? SmpsFaultPhase::Startup : SmpsFaultPhase::Runtime};
 
@@ -250,8 +233,7 @@ static bool checkSmpsRuntime(uint32_t now) {
 }
 
 static bool btBlockedByFault() {
-  return !runtimeBypassActive &&
-         (systemFaultLatched || sensorFaultActive || smpsFault.latched || smpsFault.active ||
+  return (systemFaultLatched || sensorFaultActive || smpsFault.latched || smpsFault.active ||
           protectFaultLatched || otpLatched);
 }
 
@@ -551,7 +533,7 @@ void powerTick(uint32_t now) {
   if (missing && !temperatureMissing) commsLog("warn", "temperature_sensor_unavailable");
   temperatureMissing = missing;
   if (missing) powerHwSetFanDuty(1023);
-  if (checkSmpsRuntime(now) && !runtimeBypassActive) return;
+  if (checkSmpsRuntime(now)) return;
 
   spkHwOn = powerHwSpeakerOn();
 #if FEAT_SPK_PROTECT_ENABLE
@@ -564,7 +546,7 @@ void powerTick(uint32_t now) {
       protectFaultLatched = true;
       applyBtHardware(now);
       stateSetLastFault("speaker_protector_trip");
-      commsLog(runtimeBypassActive ? "warn" : "error", "speaker_protector_fault_gpio35_low");
+      commsLog("error", "speaker_protector_fault_gpio35_low");
       commsForceTelemetry();
     } else if (!protectFaultLogged) {
       protectFaultLogged = true;
@@ -575,11 +557,10 @@ void powerTick(uint32_t now) {
 
   if (powerIsOn() && !std::isnan(currentTemp) && currentTemp >= stateOtpThresh() && !otpLatched) {
     otpLatched = true;
-    if (!runtimeBypassActive) powerSetMainRelay(false, PowerChangeReason::Command);
-    else powerHwSetSpeakerPins(false);
+    powerSetMainRelay(false, PowerChangeReason::SystemFault);
     powerHwSetFanDuty(1023);
     stateSetLastFault("over_temperature");
-    commsLog(runtimeBypassActive ? "warn" : "error", "over_temperature");
+    commsLog("error", "over_temperature");
     return;
   }
 
@@ -595,9 +576,10 @@ void powerTick(uint32_t now) {
       } else if (now - lastTempCheckMs >= 1000) {
           float riseRate = currentTemp - lastTemp;
           if (riseRate >= 2.0f) {
-              powerHwSetSpeakerPins(false);
-              spkHwOn = false;
-              commsLog(runtimeBypassActive ? "warn" : "error", "emergency_mute_abnormal_temp_rise");
+              powerIsolateSpeaker();
+              applyBtHardware(now);
+              stateSetLastFault("abnormal_temp_rise");
+              commsLog("error", "emergency_mute_abnormal_temp_rise");
               buzzPattern(BuzzPatternId::PROTECT_LONG);
           }
           lastTemp = currentTemp;
@@ -676,7 +658,7 @@ void powerTick(uint32_t now) {
   }
 
   static bool standbyWarned = false;
-  if (powerIsOn() && standbyOv && !runtimeBypassActive) {
+  if (powerIsOn() && standbyOv) {
     powerSetMainRelay(false, PowerChangeReason::SystemFault);
     stateSetLastFault("ov_stby");
     commsLog("error", "standby_overvoltage");

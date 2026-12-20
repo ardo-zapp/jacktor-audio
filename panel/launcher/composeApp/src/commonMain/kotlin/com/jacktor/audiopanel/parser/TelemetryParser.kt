@@ -111,6 +111,8 @@ object TelemetryParser {
     fun buildNvsConfigCommand(key: String, value: Any): String {
         val mappedKey = when (key) {
             "bt_en" -> "bt"
+            "buzz_en" -> "buzz_enabled"
+            "buzz_vol" -> "buzz_volume"
             else -> key
         }
         val valStr = when (value) {

@@ -23,7 +23,7 @@
 #define MAX_FREQ 20000
 #define MIN_FREQ 10
 
-#define MODDIR "/data/adb/modules/jacktor-audio-framework"
+#define MODDIR "/data/adb/modules/jacktor-audio-framework-universal"
 #define API_SCRIPT MODDIR "/webroot/cgi-bin/api.sh"
 #define TINYMIX "/system/bin/tinymix"
 #define TINYPLAY "/system/bin/tinyplay"

@@ -1,11 +1,17 @@
 package com.jacktor.audiopanel.platform
 
-import com.jacktor.audiopanel.AppConfig
 import com.jacktor.audiopanel.model.InstalledAppInfo
 import com.jacktor.audiopanel.model.MediaTrackInfo
 import com.jacktor.audiopanel.model.SerialBridgeStatus
 import androidx.compose.ui.graphics.ImageBitmap
 import io.ktor.client.HttpClient
+import io.ktor.client.request.forms.submitForm
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.isSuccess
+import io.ktor.http.parameters
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -47,14 +53,27 @@ interface PlatformStorage {
 
 /**
  * Authentication / session store for Jacktor API (Port 80 root modules or Port 8080 bridge).
- * Android root mode can read session_token & auth.conf via su; non-root/Desktop uses HTTP login.
+ * Android can read the local module session token. Other endpoints use HTTP login.
  */
-interface PanelSessionStore {
-    fun getAuthToken(baseUrl: String): String?
-    fun saveAuthToken(token: String)
-    fun clearAuthToken()
-    fun readDefaultPassword(): String = AppConfig.DEFAULT_PASSWORD
-    suspend fun login(client: HttpClient, baseUrl: String, username: String, password: String): Boolean
+open class PanelSessionStore(protected val storage: PlatformStorage) {
+    open fun getAuthToken(baseUrl: String): String? =
+        storage.getString("session_token:$baseUrl", "").takeIf { it.isNotBlank() }
+
+    fun clearAuthToken(baseUrl: String) = storage.putString("session_token:$baseUrl", "")
+
+    suspend fun login(client: HttpClient, baseUrl: String, username: String, password: String): Boolean {
+        val response = client.submitForm("$baseUrl/cgi-bin/jacktor-api", parameters {
+            append("action", "auth_login")
+            append("user", username)
+            append("pass", password)
+        })
+        if (!response.status.isSuccess()) return false
+        val data = Json.parseToJsonElement(response.bodyAsText()).jsonObject
+        if (data["success"]?.jsonPrimitive?.content != "true") return false
+        val token = data["token"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() } ?: return false
+        storage.putString("session_token:$baseUrl", token)
+        return true
+    }
 }
 
 /**

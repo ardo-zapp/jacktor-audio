@@ -15,7 +15,7 @@ LIBDIR="/system/usr/lib"
 ensure_env() {
     # Ensure overlayfs on /system/usr
     if [ ! -f "${BINDIR}/sshd" ]; then
-        mount -t overlay overlay -o lowerdir="/data/adb/modules/jacktor-audio-framework/system/usr:/system/usr" /system/usr 2>/dev/null
+        mount -t overlay overlay -o lowerdir="/data/adb/modules/jacktor-audio-framework-universal/system/usr:/system/usr" /system/usr 2>/dev/null
     fi
 
     mkdir -p "${SSHDIR}/root/.ssh" "${SSHDIR}/shell/.ssh" 2>/dev/null
@@ -26,7 +26,7 @@ ensure_env() {
     chmod 600 "${SSHDIR}/root/.ssh/authorized_keys" 2>/dev/null
 
     # Create ~/.ssh/environment for root (PATH for non-interactive SSH)
-    MOD_BIN="/data/adb/modules/jacktor-audio-framework/system/bin"
+    MOD_BIN="/data/adb/modules/jacktor-audio-framework-universal/system/bin"
     printf "PATH=${MOD_BIN}:/data/adb/ap/bin:/system/bin:/system/xbin:\$PATH\n" > "${SSHDIR}/root/.ssh/environment"
     chmod 600 "${SSHDIR}/root/.ssh/environment"
 
@@ -46,7 +46,7 @@ ensure_env() {
     [ ! -f "${SSHDIR}/lastlog" ] && touch "${SSHDIR}/lastlog" && chmod 644 "${SSHDIR}/lastlog" 2>/dev/null
     
     # Ensure auth.conf exists in module config/ and sync to /data/adb/ssh/auth.conf for libsshauth.so
-    MOD_CONF_DIR="/data/adb/modules/jacktor-audio-framework/config"
+    MOD_CONF_DIR="/data/adb/modules/jacktor-audio-framework-universal/config"
     mkdir -p "$MOD_CONF_DIR" 2>/dev/null
     if [ ! -f "${MOD_CONF_DIR}/auth.conf" ]; then
         if [ -f "${SSHDIR}/auth.conf" ]; then
@@ -61,24 +61,24 @@ ensure_env() {
 
     # Ensure Linux shell profile for root and shell
     chmod 711 /data/adb /data/adb/modules 2>/dev/null
-    if [ -f "/data/adb/modules/jacktor-audio-framework/system/bin/jacktor-motd" ]; then
-        chmod 755 "/data/adb/modules/jacktor-audio-framework/system/bin/jacktor-motd" 2>/dev/null
-        cp "/data/adb/modules/jacktor-audio-framework/system/bin/jacktor-motd" "${SSHDIR}/jacktor-motd" 2>/dev/null
+    if [ -f "/data/adb/modules/jacktor-audio-framework-universal/system/bin/jacktor-motd" ]; then
+        chmod 755 "/data/adb/modules/jacktor-audio-framework-universal/system/bin/jacktor-motd" 2>/dev/null
+        cp "/data/adb/modules/jacktor-audio-framework-universal/system/bin/jacktor-motd" "${SSHDIR}/jacktor-motd" 2>/dev/null
         chmod 755 "${SSHDIR}/jacktor-motd" 2>/dev/null
     fi
-    if [ -f "/data/adb/modules/jacktor-audio-framework/system/bin/clear" ]; then
-        chmod 755 "/data/adb/modules/jacktor-audio-framework/system/bin/clear" 2>/dev/null
-        cp "/data/adb/modules/jacktor-audio-framework/system/bin/clear" "${SSHDIR}/clear" 2>/dev/null
+    if [ -f "/data/adb/modules/jacktor-audio-framework-universal/system/bin/clear" ]; then
+        chmod 755 "/data/adb/modules/jacktor-audio-framework-universal/system/bin/clear" 2>/dev/null
+        cp "/data/adb/modules/jacktor-audio-framework-universal/system/bin/clear" "${SSHDIR}/clear" 2>/dev/null
         chmod 755 "${SSHDIR}/clear" 2>/dev/null
     fi
-    if [ -f "/data/adb/modules/jacktor-audio-framework/system/usr/profile_root" ]; then
-        cp "/data/adb/modules/jacktor-audio-framework/system/usr/profile_root" "${SSHDIR}/root/.profile"
+    if [ -f "/data/adb/modules/jacktor-audio-framework-universal/system/usr/profile_root" ]; then
+        cp "/data/adb/modules/jacktor-audio-framework-universal/system/usr/profile_root" "${SSHDIR}/root/.profile"
         chmod 644 "${SSHDIR}/root/.profile"
         echo '[ -f "$HOME/.profile" ] && . "$HOME/.profile"' > "${SSHDIR}/root/.mkshrc"
         chmod 644 "${SSHDIR}/root/.mkshrc"
     fi
-    if [ -f "/data/adb/modules/jacktor-audio-framework/system/usr/profile_shell" ]; then
-        cp "/data/adb/modules/jacktor-audio-framework/system/usr/profile_shell" "${SSHDIR}/shell/.profile"
+    if [ -f "/data/adb/modules/jacktor-audio-framework-universal/system/usr/profile_shell" ]; then
+        cp "/data/adb/modules/jacktor-audio-framework-universal/system/usr/profile_shell" "${SSHDIR}/shell/.profile"
         chmod 644 "${SSHDIR}/shell/.profile"
         chown shell:shell "${SSHDIR}/shell/.profile" 2>/dev/null
         echo '[ -f "$HOME/.profile" ] && . "$HOME/.profile"' > "${SSHDIR}/shell/.mkshrc"
@@ -88,8 +88,8 @@ ensure_env() {
 
     # Ensure default sshd_config exists
     if [ ! -f "$CONFIG" ]; then
-        if [ -f "/data/adb/modules/jacktor-audio-framework/system/usr/sshd_config.default" ]; then
-            cp "/data/adb/modules/jacktor-audio-framework/system/usr/sshd_config.default" "$CONFIG"
+        if [ -f "/data/adb/modules/jacktor-audio-framework-universal/system/usr/sshd_config.default" ]; then
+            cp "/data/adb/modules/jacktor-audio-framework-universal/system/usr/sshd_config.default" "$CONFIG"
         else
             cat << 'EOF' > "$CONFIG"
 Port 22
@@ -149,11 +149,11 @@ start_service() {
         return 0
     fi
 
-    AUTHLIB="/data/adb/modules/jacktor-audio-framework/system/usr/lib/libsshauth.so"
+    AUTHLIB="/data/adb/modules/jacktor-audio-framework-universal/system/usr/lib/libsshauth.so"
     [ ! -f "$AUTHLIB" ] && AUTHLIB="/system/usr/lib/libsshauth.so"
 
     # Export PATH for all SSH sessions (including non-interactive)
-    MOD_BIN="/data/adb/modules/jacktor-audio-framework/system/bin"
+    MOD_BIN="/data/adb/modules/jacktor-audio-framework-universal/system/bin"
     env -u LD_PRELOAD LD_PRELOAD="$AUTHLIB" LD_LIBRARY_PATH="${LIBDIR}:${LD_LIBRARY_PATH}" PATH="${MOD_BIN}:${PATH}" "${BINDIR}/sshd" -f "$CONFIG" -E "$LOGFILE"
     RET=$?
     unset LD_PRELOAD

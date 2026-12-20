@@ -5,6 +5,11 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
 import android.content.Intent
+import android.content.IntentFilter
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.hardware.usb.UsbManager
+import androidx.core.content.ContextCompat
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -19,6 +24,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.cancel
 
 class BridgeForegroundService : Service() {
     companion object {
@@ -45,14 +51,26 @@ class BridgeForegroundService : Service() {
     lateinit var httpServer: JacktorBridgeServer
         private set
 
-    @Volatile var telemetryPaused: Boolean = false
+    private val detachReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (!usbManager.isAttached()) {
+                scope.launch {
+                    usbManager.close()
+                    appendLog("USB disconnected")
+                    stopSelf()
+                }
+            }
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
-        activeInstance = this
         usbManager = UsbSerialManager(this)
         httpServer = JacktorBridgeServer(this, usbManager, ::appendLog)
 
+        activeInstance = this
+        ContextCompat.registerReceiver(this, detachReceiver, IntentFilter(UsbManager.ACTION_USB_DEVICE_DETACHED),
+            ContextCompat.RECEIVER_NOT_EXPORTED)
         val pm = getSystemService(POWER_SERVICE) as PowerManager
         wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "JacktorBridge::SerialLock").apply {
             acquire()
@@ -68,22 +86,26 @@ class BridgeForegroundService : Service() {
         readerJob?.cancel()
         readerJob = scope.launch {
             val buf = ByteArray(1024)
-            val lineBuilder = StringBuilder()
+            val lineBuilder = java.io.ByteArrayOutputStream()
             while (isActive) {
-                if (!usbManager.state.value.connected || telemetryPaused) {
+                if (!usbManager.state.value.connected) {
                     kotlinx.coroutines.delay(250)
                     continue
                 }
-                val n = usbManager.read(buf, 200)
+                val n = httpServer.readTelemetry(buf)
+                if (n <= 0) {
+                    kotlinx.coroutines.delay(20)
+                    continue
+                }
                 if (n > 0) {
                     for (i in 0 until n) {
-                        val c = buf[i].toInt().toChar()
+                        val c = (buf[i].toInt() and 255).toChar()
                         if (c == '\n') {
-                            val line = lineBuilder.toString().trim()
-                            lineBuilder.setLength(0)
+                            val line = lineBuilder.toString("UTF-8").trim()
+                            lineBuilder.reset()
                             if (line.isNotEmpty()) httpServer.broadcastTelemetryLine(line)
                         } else if (c != '\r') {
-                            lineBuilder.append(c)
+                            if (lineBuilder.size() < 65536) lineBuilder.write(c.code) else lineBuilder.reset()
                         }
                     }
                 }
@@ -91,12 +113,23 @@ class BridgeForegroundService : Service() {
         }
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        scope.launch {
+            if (!usbManager.state.value.connected) {
+                usbManager.openFirstSupported().fold(
+                    { appendLog("Connected: ${it.chipType} @ ${it.baudRate} bps") },
+                    { appendLog("USB: ${it.message}") }
+                )
+            }
+        }
+        return START_NOT_STICKY
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
-        readerJob?.cancel()
+        unregisterReceiver(detachReceiver)
+        scope.cancel()
         httpServer.stop()
         usbManager.close()
         try { if (wakeLock?.isHeld == true) wakeLock?.release() } catch (_: Exception) {}

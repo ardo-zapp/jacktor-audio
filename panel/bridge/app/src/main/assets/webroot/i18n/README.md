@@ -1,26 +1,21 @@
-# Jacktor Audio Framework • Internationalization (i18n)
+# Android Bridge WebUI translations
 
-This directory contains modular translation files for the Jacktor Audio Framework Webroot and Android Panel.
+This directory belongs to the Android Bridge dashboard and login page. Other profiles have separate WebUI copies. The Compose launcher uses its own Kotlin strings.
 
-## Adding a New Language
+## Files and lookup order
 
-To add a new language, simply create a new `.json` file in this folder (e.g., `ja.json`, `de.json`, `es.json`, `ru.json`).
-**No coding or HTML modifications required!** The system automatically detects the new file and immediately lists it in the language selector dropdown on both the Dashboard and the Login screen.
+[The WebUI loader](../i18n.js) requests `action=languages` first, then tries [languages.json](languages.json). It defaults to [Indonesian](id.json) and uses [English](en.json) for missing translation keys.
 
-### File Format:
+The [Bridge HTTP server](../../../java/com/jacktor/audiobridge/server/JacktorBridgeServer.kt) returns a fixed language list. Update the `languages` response as well as the JSON files, then rebuild the Bridge APK.
+
+## Add a language
+
+1. Copy `en.json` to a file named after the language code, such as `ja.json`.
+2. Update `lang_code`, `lang_name` and `lang_flag`. Translate values while keeping the existing keys and placeholders.
+3. Add a matching entry to `languages.json`. For example, use the following object inside the array.
+
 ```json
-{
-  "lang_code": "ja",
-  "lang_name": "日本語 (Japanese)",
-  "lang_flag": "JP",
-  "title_app": "JACKTOR AUDIO FRAMEWORK",
-  "subtitle_app": "...",
-  "badge_live": "ONLINE",
-  ...
-}
+{"code": "ja", "name": "日本語", "flag": "JP", "file": "ja.json"}
 ```
 
-- `lang_code`: Two-letter ISO language code (e.g. `ja`, `de`, `fr`).
-- `lang_name`: Display name of the language shown in the selector.
-- `lang_flag`: Optional short language code badge (e.g. `JP`, `DE`, `FR`).
-- Other keys: Translation key-value pairs matching `en.json` / `id.json`. If any key is missing, the system gracefully falls back to English.
+4. Verify the selector on both the login page and the dashboard after deployment.

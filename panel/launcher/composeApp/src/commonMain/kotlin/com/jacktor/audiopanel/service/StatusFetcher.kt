@@ -139,7 +139,7 @@ class StatusFetcher(private val ctx: PlatformContext) {
                     }
                     parsed.dac?.let { _audioDacStatus.value = it }
                     parsed.serialBridge?.let { sb ->
-                        val hasUsb = ctx.socketClient.checkUsbHardwarePresent(sb.hwPort)
+                        val hasUsb = baseUrl() == AppConfig.DEFAULT_API_BASE_URL && ctx.socketClient.checkUsbHardwarePresent(sb.hwPort)
                         _serialBridgeStatus.value = if (hasUsb && sb.hwExists == 0) sb.copy(hwExists = 1) else sb
                         apiFetched = true
                     }
@@ -149,10 +149,10 @@ class StatusFetcher(private val ctx: PlatformContext) {
             PlatformLogger.d(tag, "API status unavailable: ${e.message}")
         }
 
-        if (!apiFetched && ctx.socketClient.isSupported) {
+        if (!apiFetched && baseUrl() == AppConfig.DEFAULT_API_BASE_URL && ctx.socketClient.isSupported) {
             val sb = ctx.socketClient.querySerialBridgeStatus()
             if (sb != null) {
-                val hasUsb = ctx.socketClient.checkUsbHardwarePresent(sb.hwPort)
+                val hasUsb = baseUrl() == AppConfig.DEFAULT_API_BASE_URL && ctx.socketClient.checkUsbHardwarePresent(sb.hwPort)
                 _serialBridgeStatus.value = if (hasUsb && sb.hwExists == 0) sb.copy(hwExists = 1) else sb
             }
         }

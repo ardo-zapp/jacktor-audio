@@ -24,16 +24,17 @@ This directory contains the firmware source code for the dedicated Electronic Co
   - **Channel 1**: Standby Rail (continuous 4.3V – 12V; protected from triggering false UVLO alarms).
   - **Channel 2**: Logic 3.3V VDD Rail.
   - **Channel 3**: System 5.0V Rail.
+  - Diagnostic bypass applies only to Bluetooth self-test failures. [Power protection](src/power/power.cpp) remains active during bypass.
 - **Hardware SQW 1 Hz Timekeeping & Colon Pacing**:
   - Monotonic epoch counter advanced directly by the physical falling edge of the DS3231 RTC 1 Hz SQW pin (GPIO 36).
   - Drives the TM1637 4-digit 7-segment display clock colon (`:`) strictly on hardware pulses (500ms ON / 500ms OFF) with zero timer drift or microsecond jitter.
 - **Speaker Protector Stability**:
   - Monitors the speaker protection board status (GPIO 35 optocoupler) with a 10-second stabilization grace period (+500 ms runtime fault margin) after speaker relay (GPIO 25) activation, avoiding false-positive DC trips during initial capacitor charging.
 - **QCC5125 Bluetooth Co-Processor & Low-Noise RF**:
-  - `GPIO 4` (`BT_ENABLE_PIN`) is strictly `LOW` in `STANDBY` or on any `SETUP_FAIL` / runtime fault, and stays continuously `HIGH` while `RUNNING` (no idle auto-off or permanent lockout) with automatic `GPIO 5` recovery pulse if QCC5125 drops out.
-  - Real-time power detection on GPIO 5 (`QCC_PWR_DETECT_PIN`). If LOW during Step 5 startup/connection, the GAIA SPP attempt fails (`E-04`) and retries automatically while running.
+  - GPIO 4 controls the Bluetooth module. The runtime recovery routine monitors GPIO 5 and cycles GPIO 4 if the module drops out.
+  - Step 5 allows up to 3.5 seconds for GPIO 5 to rise. A timeout or loss of readiness while connecting produces `E-04`.
   - Bluetooth target name, MAC, SCN, and optional SPP PIN (`QCC_BT_SPP_PIN`; set `""` if the QCC5125 does not require a PIN) are centralized in `include/config.h` and can be overridden via gitignored `include/config_local.h`.
-  - Dynamic TX power management: high RF power during pairing/handshake, automatically attenuated to low-noise power (-12 dBm to -9 dBm) after 3 seconds of connection stability to eliminate analog floor noise.
+  - Dynamic TX power management: high RF power during pairing/handshake, automatically attenuated to low-noise power (-12 dBm to -9 dBm) after 3 seconds of connection stability to reduce analog interference.
 
 ---
 
@@ -85,9 +86,12 @@ The DS18B20 worker starts a conversion, waits at least 800 ms, guards against po
 
 ```text
 firmware/amplifier/
+├── CMakeLists.txt         # ESP-IDF project and local override creation
+├── platformio.ini         # esp32dev build and UART configuration
+├── sdkconfig.defaults     # Versioned ESP-IDF defaults
 ├── include/
 │   ├── config.h           # Central hardware, sensor, SMPS, and QCC5125 configuration
-│   ├── config_local.h     # Optional gitignored local overrides (__has_include)
+│   ├── config_local.h     # Generated on first CMake configuration
 │   ├── main.h
 │   ├── comms/             # comms.h, comms_handlers.h, comms_internal.h, comms_telemetry.h
 │   ├── driver/            # analyzer.h, buzzer.h, FFT.h, gaia.h, sensors.h, tm1637.h, kissfft/
@@ -110,7 +114,11 @@ To override private or board-specific macros (`QCC_BT_*`, `DS18B20_ADDR_*`, `R1_
 
 ---
 
+See [the QCC5125 integration notes](../qcc5125/README.md) for Bluetooth settings and [the panel guide](../../panel/README.md) for USB transport options. Run `bash firmware/amplifier/test/run_tests.sh` from the repository root to exercise analyzer settings and KissFFT with the [host mocks](test/mocks/).
+
 ## 5. Compilation & Flashing
+
+Run commands from the repository root. The default panel upload path uses native CGI and `esputil`. The experimental [Android Bridge](../../panel/bridge/README.md) uses the ESP32 ROM protocol via the Android USB Host API.
 
 ```bash
 # Build firmware binary:

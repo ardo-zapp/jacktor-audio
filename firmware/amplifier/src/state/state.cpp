@@ -647,37 +647,20 @@ void stateSelfTestReset() {
     stStep6StartMs = 0;
 }
 
-static void stateSelfTestFail(int step, const char* msg, const char* errCode) {
+static void stateSelfTestFail(int step, const char* msg, const char* errCode, bool bluetoothFailure = false) {
     char dbg[256];
     const int dlen = snprintf(dbg, sizeof(dbg), "[SETUP_FAIL] Step %d: %s (%s)", step, msg ? msg : "", errCode ? errCode : "");
     dbg[std::clamp(dlen, 0, static_cast<int>(sizeof(dbg) - 1))] = '\0';
 
-    if (powerIsRuntimeBypassActive()) {
+    // Only the optional Bluetooth check may be skipped for diagnostics.
+    if (bluetoothFailure && powerIsRuntimeBypassActive()) {
         sendDebugLog(dbg);
-        if (step == 3) {
-            char bypassMsg[128];
-            snprintf(bypassMsg, sizeof(bypassMsg), "%s (BYPASS SKIP)", msg ? msg : "SMPS_FAULT");
-            sendSelfTestProgress(step, bypassMsg, "WARN_BYPASSED");
-            commsLog("warn", bypassMsg);
-            st_s4_logged = true;
-            st_s5_logged = true;
-            stStep5StartMs = millis();
-        } else {
-            sendSelfTestProgress(step, msg, "WARN_BYPASSED");
-            commsLog("warn", msg);
-        }
-        if (step == 2) st_s8_logged = true;
-        if (step == 4) {
-            powerIsolateSpeaker();
-            st_s6_logged = st_s7_logged = true;
-            stStep6StartMs = millis();
-        }
-        if (step == 5) {
-            stBtStepActive = stBtConnectAllowed = false;
-            stStatus = SelfTestStatus::FINISHED;
-            stFanDuty = 2000;
-            powerCompleteSelfTest();
-        }
+        sendSelfTestProgress(step, msg, "WARN_BYPASSED");
+        commsLog("warn", msg);
+        stBtStepActive = stBtConnectAllowed = false;
+        stStatus = SelfTestStatus::FINISHED;
+        stFanDuty = 2000;
+        powerCompleteSelfTest();
         return;
     }
     stBtStepActive = false;
@@ -998,10 +981,11 @@ void stateTick() {
 
             // Common success handler: whenever connected, mark PASS and finish self-test
             // Wait at least 1.5s so that "5- 5" is clearly visible on the 7-segment display
-            if (!powerHwReadBtReady() && s_st6Phase != St6Phase::POWER_CYCLE_WAIT &&
+            if (!powerHwReadBtReady() && s_st6Phase != St6Phase::WAIT_QCC_READY &&
+                s_st6Phase != St6Phase::POWER_CYCLE_WAIT &&
                 s_st6Phase != St6Phase::POST_CYCLE_WAIT_READY) {
                 gaiaDisconnect();
-                stateSelfTestFail(5, "QCC power detect LOW", "e-04");
+                stateSelfTestFail(5, "QCC power detect LOW", "e-04", true);
                 return;
             }
             if (powerHwReadBtReady() && gaiaIsConnected() && step6Elapsed >= 1500) {
@@ -1028,7 +1012,7 @@ void stateTick() {
                     stRes.gaia_bt_ok = false;
                     stBtConnectAllowed = false;
                     stBtStepActive = false;
-                    stateSelfTestFail(5, "QCC5125 Power Detect Pin (GPIO 5) LOW / Module Off — Aborting Bluetooth connection", "e-04");
+                    stateSelfTestFail(5, "QCC5125 Power Detect Pin (GPIO 5) LOW / Module Off — Aborting Bluetooth connection", "e-04", true);
                     return;
                 }
             }
@@ -1058,7 +1042,7 @@ void stateTick() {
                 // If 4 attempts failed or phase timed out (22s)
                 if (s_st6LastFailCount >= 4 || (millis() - s_st6PhaseStartMs >= 22000)) {
                     if (powerIsRuntimeBypassActive()) {
-                        stateSelfTestFail(5, "GAIA connection timeout", "e-04");
+                        stateSelfTestFail(5, "GAIA connection timeout", "e-04", true);
                         return;
                     }
                     sendSelfTestProgress(5, "Initial connection attempts failed. Power-cycling QCC module...", "WARN");
@@ -1088,7 +1072,7 @@ void stateTick() {
                     sendSelfTestProgress(5, "QCC5125 Power Detect Pin (GPIO 5) failed to activate after power cycle", "FAIL");
                     stRes.gaia_bt_ok = false;
                     stBtConnectAllowed = false;
-                    stateSelfTestFail(5, "QCC5125 Power Detect Pin (GPIO 5) inactive after power cycle", "e-04");
+                    stateSelfTestFail(5, "QCC5125 Power Detect Pin (GPIO 5) inactive after power cycle", "e-04", true);
                     return;
                 }
             }
@@ -1120,7 +1104,7 @@ void stateTick() {
                     sendSelfTestProgress(5, "Bluetooth GAIA connection failed after power cycle and retries", "FAIL");
                     stRes.gaia_bt_ok = false;
                     stBtConnectAllowed = false;
-                    stateSelfTestFail(5, "Bluetooth GAIA connection failed after power cycle and retries", "e-04");
+                    stateSelfTestFail(5, "Bluetooth GAIA connection failed after power cycle and retries", "e-04", true);
                     return;
                 }
             }

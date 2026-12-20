@@ -6,8 +6,5 @@
 # Hi-Fi audio flinger standby timeout (reduces audible pop/clicks)
 ro.audio.flinger_standbytime_ms=3000
 
-# Ensure valid default USB configuration
-persist.sys.usb.config=adb
-
 # Preserve network availability while the display sleeps
 persist.jacktor.net_keepalive=1

@@ -1,46 +1,38 @@
-# Jacktor Audio — Panel Architecture & 4-Scenario Matrix
+# Android panel projects
 
-The `panel/` directory is cleanly separated into **4 focused directories**:
+The Android device connected to the ESP32 runs one USB transport. The launcher can run on that device or on a separate Android or desktop client. The [system diagram](../README.md#1-system-architecture) shows both paths.
 
-| Directory | Purpose | Default API Port |
-| :--- | :--- | :---: |
-| [`launcher/`](launcher/) | **Full KMP Compose Multiplatform Launcher** (`:composeApp`, `:androidApp`, `:desktopApp`) — Material 3, Ktor SSE, configurable endpoint | `80` or `8080` |
-| [`bridge/`](bridge/) | **Universal Non-Root Bridge App** (USB Host API + embedded HTTP/SSE + optional Shizuku / Standard Root) — NO APatch, NO `.kpm`, NO `.img` | `8080` |
-| [`universal/`](universal/) | **Universal Root + APatch/AAPatch/GKI Module** — vendor-neutral, conditional GKI `usb-serial.kpm`, NO vendor tweaks, NO `.img` | `80` |
-| [`realme-bengal/`](realme-bengal/) | **Realme C15 (`RMX2195` / `RECE4244` / `bengal`) Exclusive** — vendor tweaks, Linux 4.19 `usb-serial.kpm`, patched `.img` | `80` |
+## Choose a transport
 
-Gradle creates a missing `local.properties` in the launcher and bridge projects when it finds an installed Android SDK through `ANDROID_HOME`, `ANDROID_SDK_ROOT`, or the standard user directory on Linux, macOS, or Windows. Existing files are preserved.
+| Profile | USB access | HTTP and SSE | Scope |
+| --- | --- | --- | --- |
+| [Bridge](bridge/README.md) | Android USB Host permission | 8080 | Standalone APK. Root is optional. Telemetry, commands and experimental ESP32 flashing. |
+| [Universal Root](universal/README.md) | Linux TTY on rooted ARM64 Android | 80 | Generic root module. Prefer a working native CP210x driver. GKI support is experimental. |
+| [Realme Bengal](realme-bengal/README.md) | RMX2195-specific Linux 4.19 driver | 80 | Realme C15 Qualcomm Edition with C.06 base firmware. This is the only profile with partition images. |
 
-## Feature & Installation Matrix
+## Repository layout
 
-| Feature | `bridge` (Non-Root) | `bridge` (Shizuku / Std Root) | `universal` (Root+APatch/GKI) | `realme-bengal` (RMX2195) |
-| :--- | :---: | :---: | :---: | :---: |
-| USB Host Serial @ 921,600 bps | Yes (UsbManager) | Yes (UsbManager) | `/dev/ttyUSB*` (native / GKI KPM) | `/dev/ttyUSB*` (4.19 KPM) |
-| Embedded HTTP + SSE (`action=stream`) | Yes (`:8080`) | Yes (`:8080`, opt `80->8080`) | Yes (`:80` jacktor-api) | Yes (`:80` jacktor-api) |
-| Webroot Dashboard | Yes (`assets/webroot`) | Yes (`assets/webroot`) | Yes (`httpd`) | Yes (`httpd`) |
-| `panel/launcher/` KMP Client | Yes (`:8080`) | Yes (`:8080` / `:80`) | Yes (`:80`) | Yes (`:80` default HOME) |
-| Non-Root ESP32 Bootloader Flash | Yes (DTR/RTS) | Yes (DTR/RTS) | `esputil` via API | `esputil` via API |
-| Battery Optimization / Auto-Start | Manual prompt | Enhanced (Shizuku/Root) | Service daemon | Service daemon |
-| Vendor Tweaks / 24/7 Battery Bypass | No | No | No | Yes (Bengal only) |
+| Directory | Contents |
+| --- | --- |
+| [launcher/](launcher/README.md) | Shared Compose client, Android HOME app and desktop JVM app |
+| [bridge/app/](bridge/app/) | USB Host service, HTTP server, ROM sync helper and bundled WebUI |
+| [universal/](universal/) | `bin/`, `kpm/`, `modul/` and `scripts/` for the generic root profile |
+| [realme-bengal/](realme-bengal/) | Device-specific versions of those four directories plus `image/` |
+| [android-sdk.gradle](android-sdk.gradle) | Shared SDK detection for both Gradle projects |
 
-## WAJIB Diinstal vs JANGAN Diinstal
+Gradle looks for an installed SDK using `ANDROID_HOME`, `ANDROID_SDK_ROOT` and common user directories. It creates a missing `local.properties` and preserves existing files. Keep both projects under `panel/` so their settings scripts can load the shared file.
 
-| Scenario | WAJIB Diinstal | JANGAN Diinstal |
-| :--- | :--- | :--- |
-| **`bridge` (Non-Root)** | `panel/bridge/` APK (+ optional `panel/launcher/` APK pointing to `:8080`) | `panel/universal/`, `panel/realme-bengal/`, `.kpm`, `.img` |
-| **`bridge` (Shizuku / Standard Root)** | `panel/bridge/` APK + Shizuku app (optional) (+ optional `panel/launcher/` APK) | `panel/realme-bengal/`, Bengal `.kpm`, `.img` |
-| **`universal` (Root + APatch/GKI)** | `panel/universal/modul/jacktor-audio-framework` (+ GKI KPM only if kernel lacks native `/dev/ttyUSB*`) + `panel/launcher/` APK | `panel/realme-bengal/`, Linux 4.19 Bengal `usb-serial.kpm`, `.img` |
-| **`realme-bengal` (RMX2195 only)** | `panel/realme-bengal/` module + `panel/launcher/` APK (+ `image/*.img.xz` only for RMX2195 C.06) | Installing `realme-bengal` or `.img` on any non-RMX2195 device |
-
-## Tools Commands by Target
+## Build from the repository root
 
 ```bash
-# Sync root module
-python3 tools/sync_module.py --target realme-bengal
-python3 tools/sync_module.py --target universal
-
-# Flash ESP32 firmware
-python3 tools/upload.py panel --profile realme-bengal
-python3 tools/upload.py panel --profile universal
-python3 tools/upload.py panel --profile bridge
+(cd panel/bridge && ./gradlew :app:assembleDebug)
+(cd panel/launcher && ./gradlew :androidApp:assembleDebug)
+(cd panel/launcher && ./gradlew :desktopApp:assemble)
 ```
+
+## Integration status
+
+- Both servers accept `auth_login` and `amp_cmd` and deliver telemetry via `stream`. Bridge retains the `login` and `send_cmd` aliases. Native system controls require root.
+- Root profiles use `serial-bridge` on local TCP port 7777. Bridge accesses USB directly. Run only one owner of the adapter at a time.
+- See the [firmware upload options](../tools/README.md) for direct USB, rooted panel and experimental Bridge flashing.
+- [Realme builds](realme-bengal/README.md) and [Universal builds](universal/README.md) use separate module trees. Check the target and installed module ID before syncing.

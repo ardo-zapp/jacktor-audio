@@ -151,6 +151,7 @@ fun DashboardApp(ctx: PlatformContext) {
                     SettingsScreen(
                         ctx = ctx,
                         nvs = nvsSettings,
+                        nvsReady = isAmpAlive && slowData.nvs != null,
                         apiBaseUrl = apiBaseUrl,
                         onUpdateApiBaseUrl = { connMgr.updateApiBaseUrl(it) },
                         onSaveNvs = { key, value -> connMgr.sendCommand(TelemetryParser.buildNvsConfigCommand(key, value)) },

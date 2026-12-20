@@ -474,7 +474,7 @@
 
             if (window.ksu && typeof window.ksu.exec === 'function') {
                 try {
-                    let cmd = `/data/adb/modules/jacktor-audio-framework/system/bin/jacktor-api ${actionParams.replace(/&/g, ' ')} token=${token}`;
+                    let cmd = `/data/adb/modules/jacktor-audio-framework-universal/system/bin/jacktor-api ${actionParams.replace(/&/g, ' ')} token=${token}`;
                     const res = await window.ksu.exec(cmd);
                     return JSON.parse(res);
                 } catch (e) {

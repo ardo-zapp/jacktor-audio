@@ -191,11 +191,13 @@ class JacktorApiClient:
         cfg_port = int(port or cfg.get("http_port", DEFAULT_HTTP_PORT))
 
         if not host:
-            host = discover_jacktor_panel(interactive=interactive)
+            host = discover_jacktor_panel(interactive=interactive, port=cfg_port)
             if not host:
                 raise ConnectionError("Panel Android Jacktor Audio tidak terdeteksi di jaringan.")
 
         creds = cls.load_saved_credentials()
+        if creds.get("host") not in (None, host) or creds.get("port", 80) != cfg_port:
+            creds = {"username": cfg_user, "password": DEFAULT_PASSWORD}
         saved_user = creds.get("username", cfg_user)
         saved_pass = creds.get("password")
         saved_tok = creds.get("token")
@@ -214,6 +216,7 @@ class JacktorApiClient:
             if client.login(saved_user, saved_pass):
                 cls.save_credentials({
                     "host": host,
+                    "port": cfg_port,
                     "username": saved_user,
                     "password": saved_pass,
                     "token": client.token
@@ -225,6 +228,7 @@ class JacktorApiClient:
             if client.login(DEFAULT_USERNAME, DEFAULT_PASSWORD):
                 cls.save_credentials({
                     "host": host,
+                    "port": cfg_port,
                     "username": DEFAULT_USERNAME,
                     "password": DEFAULT_PASSWORD,
                     "token": client.token
@@ -251,6 +255,7 @@ class JacktorApiClient:
                 print("[+] Autentikasi berhasil! Menyimpan kredensial terenkripsi di tools/config/credentials.enc...")
                 cls.save_credentials({
                     "host": host,
+                    "port": cfg_port,
                     "username": saved_user,
                     "password": pwd,
                     "token": client.token
@@ -309,7 +314,7 @@ class JacktorApiClient:
             return json.loads(resp.read().decode("utf-8"))
 
     def upload_firmware_file(self, filename: str, file_path: Path, progress_cb=None) -> dict:
-        """Upload raw binary file to panel's /data/local/tmp/jacktor_upload/ directory."""
+        """Stage one firmware image for the current upload transaction."""
         size = file_path.stat().st_size
         url = f"{self.base_url}?action=upload_file&transaction={self._upload_id}&filename={urllib.parse.quote(filename)}&token={urllib.parse.quote(self.token)}"
 

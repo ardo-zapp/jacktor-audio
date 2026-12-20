@@ -23,39 +23,21 @@ has_native_usb_serial() {
         return 1
     fi
 
-    # 1. Existing ttyUSB nodes
-    for node in /dev/ttyUSB*; do
-        [ -e "$node" ] && { echo "/dev/ttyUSB*"; return 0; }
-    done
-
-    # 2. /proc/tty/drivers
-    if [ -r /proc/tty/drivers ] && grep -qiE "usbserial|ttyUSB" /proc/tty/drivers 2>/dev/null; then
-        echo "/proc/tty/drivers"
+    # A generic usbserial core or an unrelated ttyUSB driver cannot bind CP210x.
+    if [ -d /sys/bus/usb/drivers/cp210x ] || [ -d /sys/module/cp210x ]; then
+        echo cp210x
         return 0
     fi
-
-    # 3. /sys/bus/usb-serial or /sys/module/usbserial
-    if [ -d /sys/bus/usb-serial ] || [ -d /sys/module/usbserial ]; then
-        echo "/sys/bus/usb-serial"
+    for node in /sys/class/tty/ttyUSB*/device/driver; do
+        case "$(readlink "$node" 2>/dev/null)" in
+            */cp210x|*/usb-serial-gki) echo cp210x; return 0 ;;
+        esac
+    done
+    if [ -r /proc/config.gz ] && command -v zgrep >/dev/null 2>&1 &&
+       zgrep -q '^CONFIG_USB_SERIAL_CP210X=y$' /proc/config.gz 2>/dev/null; then
+        echo built-in-cp210x
         return 0
     fi
-
-    # 4. Individual USB serial driver sysfs nodes
-    for drv in ch341 cp210x ftdi_sio pl2303; do
-        if [ -d "/sys/bus/usb/drivers/$drv" ]; then
-            echo "/sys/bus/usb/drivers/$drv"
-            return 0
-        fi
-    done
-
-    # 5. /proc/config.gz (if exported by kernel)
-    if [ -r /proc/config.gz ] && command -v zgrep >/dev/null 2>&1; then
-        if zgrep -qE "^CONFIG_USB_SERIAL(=y|=m)" /proc/config.gz 2>/dev/null; then
-            echo "/proc/config.gz:CONFIG_USB_SERIAL"
-            return 0
-        fi
-    fi
-
     return 1
 }
 
