@@ -25,7 +25,7 @@ case "$TARGET" in
         python3 upload.py ssh
         ;;
     *)
-        echo "❌ Error: Unknown target '$TARGET'! Use 'usb' or 'ssh'."
+        echo "[ERROR] Unknown target '$TARGET'! Use 'usb' or 'ssh'."
         exit 1
         ;;
 esac

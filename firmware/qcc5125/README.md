@@ -47,7 +47,9 @@ The QCC5125 co-processor interfaces directly with the ESP32 amplifier ECU and An
 | **GAIA SPP Bridge** | Bluetooth RFCOMM | Bi-Directional | Serial Port Profile (SPP) channel used by ESP32 to monitor codecs and issue GAIA commands. |
 
 ### Safety Finite State Machine (FSM) Integration:
-- **Strict Power Detection**: If `GPIO 5` remains LOW during amplifier startup self-test (Step 6), the ESP32 immediately aborts the Bluetooth connection sequence and logs error `E-04 (QCC_DEAD)`.
+- **Strict Power Lifecycle (`GPIO 4`)**: `GPIO 4` is forced `LOW` in `STANDBY` or on any `SETUP_FAIL` / runtime fault, and stays continuously `HIGH` while `RUNNING` (no idle auto-off or permanent lockout) with automatic `GPIO 5` recovery pulse if the module drops out.
+- **Strict Power Detection**: If `GPIO 5` remains LOW during amplifier startup self-test (Step 5), the ESP32 fails the Bluetooth connection attempt cleanly with error `E-04` and allows automatic recovery while running.
+- **Centralized Target Config**: Name, MAC, SCN, and optional SPP PIN (`QCC_BT_SPP_PIN`; leave `""` if your module does not require a PIN) are configured in `firmware/amplifier/include/config.h` and can be overridden via gitignored `config_local.h`.
 - **Low-Noise Dynamic RF Control**: During initial pairing, TX power is set to high (+3 dBm to +9 dBm) for maximum pairing range. Once the link remains stable for 3 seconds, TX power is automatically attenuated to low-noise power (-12 dBm to -6 dBm) to prevent RF bleed into the high-gain analog input stages.
 
 ---
@@ -67,4 +69,4 @@ When firmware source packages are published to this repository, building and fla
 
 - [Amplifier ECU Firmware Documentation](../amplifier/README.md)
 - [System Error Codes & Hardware Alarms](../../docs/ERROR_CODES.md)
-- [Android Control Panel Application](../../panel/app/README.md)
+- [Android Control Panel Launcher](../../panel/launcher/README.md)

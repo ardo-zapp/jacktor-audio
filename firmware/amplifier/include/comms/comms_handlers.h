@@ -1,13 +1,11 @@
-#ifndef COMMS_HANDLERS_H
-#define COMMS_HANDLERS_H
-
+#pragma once
 #include <string>
+#include "cJSON.h"
 #include "driver/uart.h"
 
 void handleJsonLine(const std::string &line, uart_port_t srcPort = UART_NUM_0);
-void handleShellCommand(const std::string &line);
+void handleShellCommand(const std::string &cmd);
 
-// Sub-handler prototypes
 void handleAnalyzerJson(cJSON *obj);
 void handleCmdTone(cJSON *item);
 
@@ -38,7 +36,5 @@ void handleCmdBtContinue(cJSON *item);
 void handleCmdGetStats(cJSON *item);
 void handleCmdDeviceInfo(cJSON *item);
 void handleCmdPing(cJSON *item);
-
-#endif // COMMS_HANDLERS_H
 
 void commsHandlersTick();

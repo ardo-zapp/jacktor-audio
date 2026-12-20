@@ -7,3 +7,4 @@ sdkconfig.*
 cmake-build*/
 .ccls-cache/
 compile_commands.json
+include/config_local.h

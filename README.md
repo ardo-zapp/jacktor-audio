@@ -72,7 +72,7 @@ The Jacktor Audio platform is not a simple user-space application or audio wrapp
 
 ### 2.1 Layer 1: Bare-Metal Real-Time Embedded ECU (ESP32-WROOM-32)
 * **Deterministic Dual-Core Task Segregation**: Core 1 is strictly dedicated to audio signal processing, continuously acquiring analog audio samples via DMA-driven ADC (GPIO 34 and GPIO 39) at 44.1 kHz, feeding into a 8/16/24/32/64-band KissFFT pipeline with Hann windowing and peak decay estimation. Core 0 runs the supervisory safety state machine, communication handlers, thermal automation, and display pacing.
-* **Bluetooth power**. The QCC5125 shares the ESP32 standby/logic supply. GPIO 4 enables the module and GPIO 5 indicates ready. Switching the 65 V SMPS does not switch the QCC rail. GPIO 23 reports LED activity for input classification.
+* **Bluetooth power**. The QCC5125 shares the ESP32 standby/logic supply. GPIO 4 is strictly `LOW` in `STANDBY` or on any `SETUP_FAIL` / runtime fault, and stays continuously `HIGH` while `RUNNING` (no idle auto-off) with automatic `GPIO 5` ready-state recovery if the module drops out. GPIO 23 reports LED activity for input classification.
 * **Multi-Sensor Bus Architectures**:
   - **I2C Bus**: Interfaces with an **ADS1115 16-bit 4-channel ADC** for continuous rail voltage telemetry (SMPS 65V rail, Standby rail, Logic 3.3V, and 5V rail) and an **RTC DS3231** high-precision temperature-compensated clock.
   - **1-Wire Bus (GPIO 27)**: Communicates with multi-drop **DS18B20 digital temperature sensors** mapped dynamically via unique 64-bit hardware ROM addresses to measure Stereo Amplifier, Subwoofer Amplifier, and SMPS power supply temperatures independently.
@@ -133,15 +133,15 @@ For these reasons, the Android Control Panel is strictly engineered as a clean, 
 
 | Path | Description | Documentation |
 | :--- | :--- | :--- |
-| **[`firmware/amplifier/`](firmware/amplifier/)** | ESP32 Amplifier firmware source code, pinout tables, and communication protocol. | [Firmware Docs](firmware/amplifier/README.md) |
+| **[`firmware/amplifier/`](firmware/amplifier/)** | ESP32 Amplifier firmware source code, pinout tables, `include/config.h` (with optional gitignored `include/config_local.h` overrides), `partitions/`, and communication protocol. | [Firmware Docs](firmware/amplifier/README.md) |
 | **[`firmware/qcc5125/`](firmware/qcc5125/)** | Qualcomm QCC5125 Bluetooth co-processor firmware workspace & calibration status (WIP). | [QCC5125 Status](firmware/qcc5125/README.md) |
 | **[`panel/realme-bengal/`](panel/realme-bengal/)** | Android platform adaptation for Realme C15 Bengal (SM4250/SM6115). | [Platform Docs](panel/realme-bengal/README.md) |
 | **[`panel/realme-bengal/image/`](panel/realme-bengal/image/)** | Pre-patched partition images (`boot.img.xz`, `vbmeta.img.xz`) with APatch SuperKey `ArdoZapp2026`. | [Image Docs](panel/realme-bengal/README.md#2-partition-images-image) |
 | **[`panel/realme-bengal/kpm/`](panel/realme-bengal/kpm/)** | KernelPatch Module source code & Makefile for `usb-serial.kpm` v1.0.0. | [Driver Docs](panel/realme-bengal/kpm/README.md) |
 | **[`panel/realme-bengal/bin/`](panel/realme-bengal/bin/)** | Source code & Makefiles for ARM64 system binaries (`amp-status`, `aplay`, `audio-test`, `clear`, `esputil`, `jacktor-api`, `jacktor-motd`, `otg-trigger`, `serial-bridge`, and third-party `socat`). | [Binaries Docs](panel/realme-bengal/bin/README.md) |
 | **[`panel/realme-bengal/modul/`](panel/realme-bengal/modul/)** | Systemless root module suite (`jacktor-audio-framework`) for Magisk, KernelSU, and APatch. | [Module Docs](panel/realme-bengal/modul/README.md) |
-| **[`panel/app/`](panel/app/)** | Native Kotlin / Jetpack Compose Android control panel application. | [App Docs](panel/app/README.md) |
-| **[`tools/`](tools/)** | Build automation, flashers, and diagnostic consoles (`build.py`, `upload.py`, `cmd.py`, `sync_module.py`, `discover.py`). | [Tools Docs](tools/README.md) |
+| **[`panel/launcher/`](panel/launcher/)** | Full KMP Compose Multiplatform control panel launcher (`:composeApp`, `:androidApp`, `:desktopApp`). | [Launcher Docs](panel/launcher/README.md) |
+| **[`tools/`](tools/)** | Build automation, centralized config (`jacktor_config.py`), flashers, and diagnostic consoles (`build.py`, `upload.py`, `cmd.py`, `sync_module.py`, `discover.py`). | [Tools Docs](tools/README.md) |
 | **[`docs/FFT_IMPLEMENTATION.md`](docs/FFT_IMPLEMENTATION.md)** | Technical analysis of the KissFFT audio spectrum pipeline. | [FFT Specs](docs/FFT_IMPLEMENTATION.md) |
 | **[`docs/ERROR_CODES.md`](docs/ERROR_CODES.md)** | Hardware fault indicators and error codes. | [Error Codes](docs/ERROR_CODES.md) |
 
@@ -225,7 +225,7 @@ python3 tools/upload.py usb --upload-only
 
 ### Remote Panel Flash Procedure (Jacktor API)
 1. Discovers the Android panel dynamically on the local network (UDP beacon / subnet sweep via [`tools/discover.py`](tools/discover.py)).
-2. Authenticates with encrypted credentials stored in `tools/config/credentials.enc` (`JacktorApiClient`).
+2. Authenticates with auto-generated encrypted credentials stored in gitignored `tools/config/credentials.enc` (`JacktorApiClient`). Local host settings in gitignored `tools/config/local_config.json` are auto-generated with defaults (or prompted interactively in a TTY terminal when incomplete).
 3. Uploads `bootloader.bin`, `partitions.bin`, and `amplifier.bin` via HTTP POST (`action=upload_file`) with a shared random transaction ID. Use that same ID for the flash request.
 4. Executes real-time flash streaming via `action=flash_firmware`:
    - Jacktor API acquires exclusive port lock (`/data/local/tmp/jacktor_flashing.lock`).
@@ -260,6 +260,7 @@ python3 tools/cmd.py /dev/ttyUSB0
 * **FFT Analyzer**: Type `ana-page` to open the 8/16/24/32/64-band KissFFT Spectrum Analyzer overlay with stereo channel separation (active exclusively during runtime mode).
 * **High-Speed Jacktor API Streaming (`ApiSerialBridge`)**: Streams telemetry via HTTP SSE (`/cgi-bin/jacktor-api?action=stream`) over Port 80, eliminating serial port contention and allowing WebUI, Android apps, and developer consoles to stream telemetry simultaneously.
 * **Boot Logs**: Type `rtos-log` inside the console to switch to 115,200 bps and view raw ESP-IDF boot logs.
+* **Factory Reset**: Type `factory-reset` (prompts `y/N` confirmation, or pass `--yes`) to wipe ESP32 NVS back to defaults and reboot cleanly.
 
 ---
 

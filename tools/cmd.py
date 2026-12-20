@@ -1650,10 +1650,7 @@ class JacktorHybridMonitor:
     def _load_cached_smps_volt(self):
         base_dir = os.path.dirname(os.path.abspath(__file__))
         log_candidates = [
-            os.path.join(base_dir, "log.txt"),
-            os.path.join(base_dir, "tools", "log.txt"),
-            "log.txt",
-            "tools/log.txt"
+            os.path.join(base_dir, "log", "log.txt")
         ]
         import re
         for fn in log_candidates:
@@ -1868,11 +1865,17 @@ class JacktorHybridMonitor:
                 item = self._logs.get()
                 if item is None:
                     break
+            log_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "log")
+            try:
+                os.makedirs(log_dir, exist_ok=True)
+            except OSError:
+                continue
             for name, lines in batch.items():
                 try:
-                    if os.path.exists(name) and os.path.getsize(name) >= 5 * 1024 * 1024:
-                        os.replace(name, name + ".1")
-                    with open(name, "a", encoding="utf-8") as log:
+                    log_path = os.path.join(log_dir, name)
+                    if os.path.exists(log_path) and os.path.getsize(log_path) >= 5 * 1024 * 1024:
+                        os.replace(log_path, log_path + ".1")
+                    with open(log_path, "a", encoding="utf-8") as log:
                         log.writelines(lines)
                 except OSError:
                     continue
@@ -5252,7 +5255,12 @@ def select_target_interactive():
             if len(sys.argv) > 2:
                 cli_host = sys.argv[2].strip()
         elif arg_lower.startswith(("api:", "tcp:", "ssh:", "adb:", "/dev/", "com")):
+            from jacktor_config import ensure_config
+            ensure_config(interactive=sys.stdin.isatty())
             return arg
+
+    from jacktor_config import ensure_config
+    ensure_config(interactive=sys.stdin.isatty())
 
     if not target_choice:
         print("=== JACKTOR AUDIO TUI MONITOR ===")

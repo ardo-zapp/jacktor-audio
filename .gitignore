@@ -12,12 +12,24 @@ __pycache__/
 *.pyc
 *.last_smps_volt
 .jacktor_panel_ip
+tools/config/credentials.enc
+tools/config/local_config.json
+tools/log/
 tools/log*.txt
+firmware/amplifier/include/config_local.h
+panel/*/modul/jacktor-audio-framework/config/auth.conf
+panel/realme-bengal/modul/jacktor-audio-framework/config/session_token
+panel/realme-bengal/modul/jacktor-audio-framework/config/token.auth
+log.txt
+log_error.txt
 *.o
 !tools/aarch64-linux-musl-cross/**
-panel/app/.gradle/
-panel/app/**/build/
-panel/app/local.properties
+panel/launcher/.gradle/
+panel/launcher/**/build/
+panel/launcher/local.properties
+panel/bridge/.gradle/
+panel/bridge/**/build/
+panel/bridge/local.properties
 panel/realme-bengal/image/*.img
 !*.img.xz
 

@@ -4,6 +4,29 @@ All notable changes to the Jacktor Audio Smart Amplifier Ecosystem project are d
 
 ---
 
+## [1.4.0] - 2026-12-20
+
+### Added & Architecture Enhancements
+- **Centralized Configuration & Auto-Generated Secrets**:
+  - Added [`tools/jacktor_config.py`](tools/jacktor_config.py) with `ensure_config()`: prompts interactively in TTY terminals when `tools/config/local_config.json` is missing or incomplete and auto-saves with `chmod 600` (plaintext passwords are never written to `local_config.json`), or silently auto-generates defaults in non-interactive/CI runs.
+  - Updated [`tools/auth_client.py`](tools/auth_client.py) to auto-generate gitignored `tools/config/credentials.enc` (`chmod 600`) with PBKDF2-HMAC-SHA256 + Fernet encryption (and HMAC-SHA256 fallback if `cryptography` is absent).
+  - Updated `panel/realme-bengal/modul/jacktor-audio-framework/service.sh` to auto-generate gitignored `config/auth.conf` (`chmod 600`) on boot if missing, and untracked `config/auth.conf` and `tools/config/credentials.enc` from git.
+  - Added optional gitignored `firmware/amplifier/include/config_local.h` override support (`__has_include`) with `#ifndef` guards on hardware/secret macros (`QCC_BT_*`, `DS18B20_ADDR_*`, `R1_OHMS`/`R2_OHMS`), including optional empty `QCC_BT_SPP_PIN` (`""`) when the QCC5125 does not require a PIN.
+  - Added centralized `AppConfig.kt` in the Android Panel app and shared `jacktor_defaults.h` for native ARM64 binaries (`jacktor-api`, `serial-bridge`).
+- **Firmware Directory Reorganization (`firmware/amplifier/`)**:
+  - Consolidated comms headers into `include/comms/`, moved `power_hw` / `power_fault` into `power/` (`include/power/` & `src/power/`), moved `status_lock.h` into `include/state/`, and moved `jacktor_audio_factory.csv` into `firmware/amplifier/partitions/`.
+  - Removed stale duplicate `include/comms/comms_handlers.h`, obsolete `include/comms_internal.tpp`, and duplicate root `idf_component.yml`.
+  - Updated `platformio.ini`, `src/CMakeLists.txt` (explicit `*.c` / `*.cpp` globs and cleaned `INCLUDE_DIRS`), and `test/run_tests.sh`.
+
+### Fixes & Stability
+- **5-Step Boot Self-Test & Buzzer Fix**: Removed dummy audio input relay check (synchronized 5-step sequence across firmware and Android Panel), removed `smps_curve` / `raw_adc` log spam, and fixed continuous boot buzzer via non-blocking `buzzTick()` + `ledc_stop()`.
+- **SMPS Calibration & Protection**: Restored nominal divider scaling (`SMPS_VOLT_CAL_SCALE = 1.0f`) with `SMPS_OV_V = 80.0f` / `SMPS_HARD_OV_V = 85.0f` over-voltage thresholds.
+- **DS18B20 Stability & Android UI**: Added 4x consecutive failure debounce, 6s TTL, and 85°C power-on-reset guard in firmware, plus 5s hold-last-valid grace period and partial state merge in `AmplifierRepository.kt`.
+- **QCC5125 Power Lifecycle**: Enforced `GPIO 4` strictly `LOW` in `STANDBY` or on any `SETUP_FAIL`/runtime fault, and continuously `HIGH` while `RUNNING` with `GPIO 5` auto-recovery (no idle auto-off or permanent lockout).
+- **CLI Factory Reset**: Added `factory-reset` command with `y/N` confirmation (or `--yes`) to `tools/cmd.py`.
+
+---
+
 ## [1.3.0] - 2026-11-10
 
 ### Added & Architecture Enhancements

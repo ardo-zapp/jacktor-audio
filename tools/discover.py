@@ -22,10 +22,17 @@ import urllib.error
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
+from jacktor_config import (
+    DEFAULT_BEACON_PORT,
+    DEFAULT_HTTP_PORT,
+    DEFAULT_PASSWORD,
+    DEFAULT_SSH_PORT,
+    DEFAULT_USERNAME,
+)
+
 CACHE_FILE = Path(__file__).resolve().parent / ".jacktor_panel_ip"
-BEACON_PORT = 42424
-DEFAULT_SSH_PORT = 22
-DEFAULT_SSH_USER = "root"
+BEACON_PORT = DEFAULT_BEACON_PORT
+DEFAULT_SSH_USER = DEFAULT_USERNAME
 
 def get_local_subnets():
     """Returns a list of local IPv4 subnet base strings, e.g. ['192.168.0.', '192.168.1.']."""
@@ -130,11 +137,11 @@ def listen_udp_beacon(timeout: float = 0.5) -> str:
     return ""
 
 def _probe_host(ip: str) -> str:
-    # First fast TCP check on port 80
+    # First fast TCP check on HTTP API port
     try:
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         s.settimeout(0.25)
-        res = s.connect_ex((ip, 80))
+        res = s.connect_ex((ip, DEFAULT_HTTP_PORT))
         s.close()
         if res == 0 and verify_jacktor_ip(ip, timeout=0.4):
             return ip
@@ -258,7 +265,7 @@ class SshSession:
 
         # 2. Key authentication failed, request password from user
         print(f"\n[SSH AUTH] Autentikasi kunci gagal untuk {self.user}@{self.host}:{self.port}")
-        default_pwd = "furry2026"
+        default_pwd = DEFAULT_PASSWORD
         try:
             pwd = getpass.getpass(f"Masukkan password SSH {self.user}@{self.host} (Default: {default_pwd}): ").strip()
             if not pwd:

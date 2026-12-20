@@ -1,4 +1,10 @@
 #pragma once
+// Optional local override header (gitignored) for private/hardware-specific settings
+#if defined(__has_include)
+#if __has_include("config_local.h")
+#include "config_local.h"
+#endif
+#endif
 /*
   Jacktor Audio Amplifier — config.h
   --------------------------------
@@ -25,9 +31,15 @@
 
 // Default 64-bit OneWire ROM Addresses (persisted in NVS; fallback defaults below).
 // Detected physical Stereo (Class AB) sensor ROM on GPIO 27: 0x1024020001892428ULL
+#ifndef DS18B20_ADDR_CLASS_AB_DEFAULT
 #define DS18B20_ADDR_CLASS_AB_DEFAULT  0x1024020001892428ULL
+#endif
+#ifndef DS18B20_ADDR_CLASS_D_DEFAULT
 #define DS18B20_ADDR_CLASS_D_DEFAULT   0x0000000000000000ULL
+#endif
+#ifndef DS18B20_ADDR_SMPS_DEFAULT
 #define DS18B20_ADDR_SMPS_DEFAULT      0x0000000000000000ULL
+#endif
 
 //  Firmware meta
 // ============================================================================
@@ -138,25 +150,41 @@
 
 // SMPS 65V (Channel 0)
 #define ADS_CHANNEL_SMPS         0
+#ifndef R1_OHMS
 #define R1_OHMS                  201200.0f  // 201.2 kΩ
+#endif
+#ifndef R2_OHMS
 #define R2_OHMS                  10030.0f   // 10.03 kΩ
+#endif
+#ifndef SMPS_VOLT_CAL_SCALE
 #define SMPS_VOLT_CAL_SCALE      1.0f       // Nominal R1/R2 divider ratio (21.06x) matches 61-65V SMPS rail
+#endif
 
 // Standby Power Rail (Channel 1)
 #define ADS_CHANNEL_STBY         1
+#ifndef R1_STBY_OHMS
 #define R1_STBY_OHMS             100400.0f  // 100.4 kΩ
+#endif
+#ifndef R2_STBY_OHMS
 #define R2_STBY_OHMS             9870.0f    // 9.87 kΩ
+#endif
 
 // 3.3V VDD Power Rail (Channel 2 / A2) — Direct connection (no voltage divider)
 #define ADS_CHANNEL_VDD          2
 
 // ESP32 Power Rail (Channel 3)
 #define ADS_CHANNEL_ESP32        3
+#ifndef R1_ESP32_OHMS
 #define R1_ESP32_OHMS            100300.0f  // 100.3 kΩ
+#endif
+#ifndef R2_ESP32_OHMS
 #define R2_ESP32_OHMS            9940.0f    // 9.94 kΩ
+#endif
 
 // Software calibration offset for Standby Power
+#ifndef V_STBY_OFFSET_V
 #define V_STBY_OFFSET_V          (-0.010f)    // Software calibration offset
+#endif
 
 // Below this threshold is considered "no power" (noise floor)
 #define VOLT_MIN_VALID_V         2.0f
@@ -191,6 +219,24 @@
 #define BT_AUX_TO_BT_MS          2000
 #define BT_TO_AUX_LOSS_MS        5000
 #define FEAT_BT_BUTTONS_ENABLE   0
+
+// QCC5125 Bluetooth Target (SPP / GAIA)
+// Edit these values to match your QCC5125 module name, MAC address, and SPP PIN.
+// Target MAC bytes are derived automatically from QCC_BT_TARGET_MAC_STR at compile time.
+// Set QCC_BT_SPP_PIN to "" if your QCC5125 module does not require a PIN;
+// otherwise it MUST be set to the PIN expected by your QCC5125 module.
+#ifndef QCC_BT_TARGET_NAME
+#define QCC_BT_TARGET_NAME       "Jacktor Audio"
+#endif
+#ifndef QCC_BT_TARGET_MAC_STR
+#define QCC_BT_TARGET_MAC_STR    "53:4A:52:FE:00:AF"
+#endif
+#ifndef QCC_BT_SPP_PIN
+#define QCC_BT_SPP_PIN           "2026"
+#endif
+#ifndef QCC_BT_DEFAULT_SCN
+#define QCC_BT_DEFAULT_SCN       1
+#endif
 
 
 // ============================================================================
@@ -272,7 +318,8 @@
 #define SPK_PROTECT_LED_PIN      35           // GPIO 35 (Speaker Protect LED Monitor)
 #define SPK_PROTECT_FAULT_MS     2000
 #define SPK_PROTECT_ACTIVE_HIGH  0
-#define SPK_PROTECT_ARM_MS       6000
+#define SPK_PROTECT_ARM_MS       10000
+#define SPK_PROTECT_GRACE_MS     500
 
 
 // ============================================================================

@@ -15,6 +15,10 @@
 MODDIR=${0%/*}
 CONF_DIR="${MODDIR}/config"
 mkdir -p "$CONF_DIR" 2>/dev/null
+if [ ! -f "$CONF_DIR/auth.conf" ]; then
+    printf 'username=root\npassword=furry2026\n' > "$CONF_DIR/auth.conf"
+    chmod 600 "$CONF_DIR/auth.conf" 2>/dev/null
+fi
 LOGFILE="/data/local/tmp/jacktor-audio.log"
 
 log() {
@@ -22,6 +26,24 @@ log() {
 }
 
 log "=== Jacktor Audio Framework Unified Engine Starting ==="
+
+# Strict Device-Model Guard (prevent Bengal tweaks/KPM from running on other devices)
+_G_MODEL="$(getprop ro.product.model 2>/dev/null | tr 'a-z' 'A-Z')"
+_G_DEV="$(getprop ro.product.device 2>/dev/null | tr 'a-z' 'A-Z')"
+_G_BOARD="$(getprop ro.board.platform 2>/dev/null | tr 'A-Z' 'a-z')"
+_G_HW="$(getprop ro.hardware 2>/dev/null | tr 'A-Z' 'a-z')"
+case "$_G_MODEL" in
+    RMX2195*) _G_MOK=1 ;;
+    *) _G_MOK=0 ;;
+esac
+case "$_G_DEV:$_G_BOARD:$_G_HW" in
+    RECE4244:*|RMX2195*:*|*:bengal:*|*:*:bengal) _G_POK=1 ;;
+    *) _G_POK=0 ;;
+esac
+if [ "$_G_MOK" != "1" ] || [ "$_G_POK" != "1" ]; then
+    log "[GUARD-BLOCK] Refusing to start realme-bengal service on model=${_G_MODEL:-unknown} device=${_G_DEV:-unknown} board=${_G_BOARD:-unknown}. Use panel/universal/ or panel/bridge/."
+    exit 1
+fi
 
 # Clean up any lingering previous instances of service.sh
 for p in $(pgrep -f "service.sh"); do
@@ -610,6 +632,27 @@ apply_saved_usb_mode() {
 apply_saved_usb_mode
 
 # ------------------------------------------------------------------------------
+# 7a. WebUI HTTP Server & Serial Telemetry Bridge Launchers
+# ------------------------------------------------------------------------------
+start_webui_server() {
+    if [ -d "$MODDIR/webroot" ]; then
+        for p in $(pidof busybox 2>/dev/null); do
+            grep -q "httpd" "/proc/$p/cmdline" 2>/dev/null && kill "$p" 2>/dev/null
+        done
+        sleep 1
+        log "Starting WebUI server on port 80..."
+        "$MODDIR/system/bin/busybox" httpd -p 80 -h "$MODDIR/webroot" -c "$CONF_DIR/httpd.conf" 2>/dev/null
+    fi
+}
+
+start_serial_bridge() {
+    if [ -x "$MODDIR/system/bin/serial-bridge" ]; then
+        log "Starting Serial Telemetry Bridge daemon..."
+        "$MODDIR/system/bin/serial-bridge" autostart >/dev/null 2>&1 &
+    fi
+}
+
+# ------------------------------------------------------------------------------
 # 7b. Audio & USB Performance Watchdog Daemon (Anti-Jitter & Zero Dropouts)
 # ------------------------------------------------------------------------------
 (
@@ -769,29 +812,9 @@ apply_saved_usb_mode
 ) >/dev/null 2>&1 &
 
 # ------------------------------------------------------------------------------
-# 8. WebUI HTTP Server (Port 80)
+# 8. Start WebUI HTTP Server (Port 80) & Serial Telemetry Bridge
 # ------------------------------------------------------------------------------
-start_webui_server() {
-    if [ -d "$MODDIR/webroot" ]; then
-        for p in $(pidof busybox 2>/dev/null); do
-            grep -q "httpd" "/proc/$p/cmdline" 2>/dev/null && kill "$p" 2>/dev/null
-        done
-        sleep 1
-        log "Starting WebUI server on port 80..."
-        "$MODDIR/system/bin/busybox" httpd -p 80 -h "$MODDIR/webroot" -c "$CONF_DIR/httpd.conf" 2>/dev/null
-    fi
-}
 start_webui_server
-
-# ------------------------------------------------------------------------------
-# 9. Serial Telemetry Bridge Service (socat ARM64)
-# ------------------------------------------------------------------------------
-start_serial_bridge() {
-    if [ -x "$MODDIR/system/bin/serial-bridge" ]; then
-        log "Starting Serial Telemetry Bridge daemon (socat)..."
-        "$MODDIR/system/bin/serial-bridge" autostart >/dev/null 2>&1 &
-    fi
-}
 start_serial_bridge
 
 log "=== Jacktor Audio Framework Service Initialized Successfully ==="

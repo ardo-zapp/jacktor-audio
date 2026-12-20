@@ -1,0 +1,3236 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Jacktor Audio Framework • Audiophile Control Center</title>
+    
+    <!-- Synchronous Session Gateway: Redirect to /login.html if unauthenticated -->
+    <script>
+        (function() {
+            var urlParams = new URLSearchParams(window.location.search);
+            var urlToken = urlParams.get('token');
+            if (urlToken) {
+                localStorage.setItem('jacktor_token', urlToken);
+                sessionStorage.setItem('jacktor_token', urlToken);
+            }
+            var token = sessionStorage.getItem('jacktor_token') || localStorage.getItem('jacktor_token');
+            if (!token) {
+                window.location.replace('/login.html');
+            }
+        })();
+    </script>
+    
+    <!-- Local FontAwesome 6 Icons -->
+    <link rel="stylesheet" href="/css/all.min.css">
+
+    <!-- Industrial Typography Fonts (Inter & JetBrains Mono) -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+    
+    <style>
+        @font-face {
+            font-family: 'JetBrains Mono';
+            src: url('/webfonts/jetbrains-mono-regular.ttf') format('truetype');
+            font-weight: 400;
+            font-style: normal;
+        }
+        @font-face {
+            font-family: 'JetBrains Mono';
+            src: url('/webfonts/jetbrains-mono-bold.ttf') format('truetype');
+            font-weight: 700;
+            font-style: normal;
+        }
+
+        :root {
+            --bg-base: #06090e;
+            --bg-surface: #0d121d;
+            --bg-card: rgba(16, 24, 38, 0.75);
+            --bg-card-hover: rgba(22, 34, 54, 0.85);
+            --border-color: rgba(56, 189, 248, 0.15);
+            --border-highlight: rgba(56, 189, 248, 0.4);
+            
+            --accent: #00e5ff;
+            --accent-cyan: #38bdf8;
+            --accent-green: #10b981;
+            --accent-purple: #a855f7;
+            --accent-red: #ef4444;
+            --accent-warn: #f59e0b;
+            --accent-glow: rgba(0, 229, 255, 0.35);
+
+            --text-main: #f8fafc;
+            --text-muted: #94a3b8;
+            --text-dim: #64748b;
+        }
+
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+            font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+            -webkit-tap-highlight-color: transparent;
+        }
+
+        code, pre, .stat-val, .badge, .btn-toggle, .segmented-btn, .cmd-input, .terminal-body, .log-output, input[type="text"], input[type="password"] {
+            font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        }
+
+        body {
+            background-color: var(--bg-base);
+            background-image: 
+                radial-gradient(at 0% 0%, rgba(0, 229, 255, 0.08) 0px, transparent 50%),
+                radial-gradient(at 100% 100%, rgba(16, 185, 129, 0.06) 0px, transparent 50%),
+                linear-gradient(to bottom, #06090e, #0b111a);
+            background-attachment: fixed;
+            color: var(--text-main);
+            min-height: 100vh;
+            padding: 0;
+            margin: 0;
+            font-size: 12px;
+        }
+
+        #dashboard-container {
+            width: 100%;
+            min-height: 100vh;
+            display: flex;
+            flex-direction: column;
+        }
+
+        .header {
+            width: 100%;
+            background: rgba(8, 12, 19, 0.92);
+            backdrop-filter: blur(20px);
+            -webkit-backdrop-filter: blur(20px);
+            border-bottom: 1px solid var(--border-color);
+            position: sticky;
+            top: 0;
+            z-index: 100;
+            box-shadow: 0 4px 24px rgba(0, 0, 0, 0.4);
+        }
+
+        .header-inner {
+            max-width: 1680px;
+            margin: 0 auto;
+            padding: 12px 24px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 14px;
+        }
+
+        .main-content {
+            width: 100%;
+            max-width: 1680px;
+            margin: 0 auto;
+            padding: 20px 24px 36px 24px;
+            flex: 1;
+        }
+
+        .brand {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+        }
+
+        .brand-icon {
+            width: 40px;
+            height: 40px;
+            border-radius: 10px;
+            background: linear-gradient(135deg, rgba(0, 229, 255, 0.25), rgba(16, 185, 129, 0.25));
+            border: 1px solid rgba(0, 229, 255, 0.4);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 1.25rem;
+            color: #fbbf24; /* Electric lightning gold */
+            box-shadow: 0 0 15px rgba(251, 191, 36, 0.35);
+        }
+
+        .brand h1 {
+            font-size: 1.05rem;
+            font-weight: 800;
+            letter-spacing: 0.6px;
+            background: linear-gradient(135deg, #ffffff 30%, #38bdf8 100%);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+        }
+
+        .brand p {
+            font-size: 0.68rem;
+            color: var(--text-dim);
+            font-weight: 500;
+        }
+
+        .header-actions {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            flex-wrap: wrap;
+        }
+
+        .badge {
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+            padding: 4px 9px;
+            border-radius: 20px;
+            font-size: 0.68rem;
+            font-weight: 600;
+            background: rgba(255, 255, 255, 0.05);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            color: var(--text-muted);
+            letter-spacing: 0.3px;
+        }
+
+        .badge.active {
+            background: rgba(56, 189, 248, 0.15);
+            color: var(--accent-cyan);
+            border-color: rgba(56, 189, 248, 0.4);
+            box-shadow: 0 0 10px rgba(56, 189, 248, 0.2);
+        }
+
+        .badge.active-green {
+            background: rgba(34, 197, 94, 0.14) !important;
+            color: #4ade80 !important;
+            border-color: rgba(34, 197, 94, 0.4) !important;
+            box-shadow: 0 0 10px rgba(34, 197, 94, 0.2) !important;
+        }
+
+        .badge.active-green i {
+            color: #4ade80 !important;
+        }
+
+        .badge.active-red {
+            background: rgba(239, 68, 68, 0.14) !important;
+            color: #f87171 !important;
+            border-color: rgba(239, 68, 68, 0.4) !important;
+            box-shadow: 0 0 10px rgba(239, 68, 68, 0.2) !important;
+        }
+
+        .badge.active-red i {
+            color: #f87171 !important;
+        }
+
+        .badge-dot {
+            display: inline-block;
+            transition: opacity 0.35s ease, filter 0.35s ease;
+            filter: drop-shadow(0 0 3px rgba(74, 222, 128, 0.7));
+        }
+
+        /* Kedip halus pada ikon lingkaran saja saat menerima paket data (bukan detak pada badge) */
+        @keyframes dot-soft-blink {
+            0% {
+                opacity: 1;
+                filter: drop-shadow(0 0 8px rgba(74, 222, 128, 1)) brightness(1.3);
+            }
+            45% {
+                opacity: 0.25;
+                filter: drop-shadow(0 0 1px rgba(74, 222, 128, 0.2)) brightness(0.7);
+            }
+            100% {
+                opacity: 1;
+                filter: drop-shadow(0 0 3px rgba(74, 222, 128, 0.7)) brightness(1.0);
+            }
+        }
+
+        .badge-dot.live-blink {
+            animation: dot-soft-blink 0.65s ease-in-out;
+        }
+
+        .badge.pulse {
+            animation: pulse-glow 2s infinite;
+        }
+
+        @keyframes pulse-glow {
+            0%, 100% { opacity: 1; filter: drop-shadow(0 0 2px var(--accent)); }
+            50% { opacity: 0.65; filter: none; }
+        }
+
+        /* GRID LAYOUT */
+        .grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+            gap: 16px;
+            margin-bottom: 18px;
+        }
+
+        .card {
+            background: var(--bg-card);
+            backdrop-filter: blur(14px);
+            -webkit-backdrop-filter: blur(14px);
+            border: 1px solid var(--border-color);
+            border-radius: 16px;
+            padding: 16px;
+            box-shadow: 0 6px 20px rgba(0, 0, 0, 0.3);
+            display: flex;
+            flex-direction: column;
+            position: relative;
+            overflow: hidden;
+            outline: none;
+            -webkit-tap-highlight-color: transparent;
+        }
+
+        .card:hover, .card:active, .card:focus, .card:focus-within {
+            border-color: var(--border-color);
+            transform: none;
+            box-shadow: 0 6px 20px rgba(0, 0, 0, 0.3);
+            outline: none;
+        }
+
+        .card-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding-bottom: 12px;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+            margin-bottom: 12px;
+        }
+
+        .card-title {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            font-size: 0.82rem;
+            font-weight: 700;
+            color: #fff;
+            letter-spacing: 0.3px;
+        }
+
+        .card-title i {
+            color: var(--accent-cyan);
+            font-size: 0.88rem;
+        }
+
+        /* STAT ROWS */
+        .stat-row {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 6px 0;
+            font-size: 0.76rem;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.03);
+        }
+
+        .stat-row:last-of-type {
+            border-bottom: none;
+        }
+
+        .stat-label {
+            color: var(--text-muted);
+            display: flex;
+            align-items: center;
+            gap: 6px;
+        }
+
+        .stat-val {
+            font-weight: 600;
+            color: #fff;
+            text-align: right;
+            letter-spacing: 0.2px;
+        }
+
+        .val-cyan { color: var(--accent-cyan) !important; }
+        .val-green { color: var(--accent-green) !important; }
+        .val-purple { color: var(--accent-purple) !important; }
+        .val-red { color: var(--accent-red) !important; }
+        .val-warn { color: var(--accent-warn) !important; }
+
+        /* BUTTONS */
+        .btn {
+            background: rgba(255, 255, 255, 0.07);
+            border: 1px solid rgba(255, 255, 255, 0.12);
+            color: #fff;
+            padding: 6px 12px;
+            border-radius: 9px;
+            font-size: 0.74rem;
+            font-weight: 600;
+            cursor: pointer;
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            transition: all 0.2s ease;
+            user-select: none;
+        }
+
+        .btn:hover {
+            background: rgba(255, 255, 255, 0.14);
+            border-color: rgba(255, 255, 255, 0.25);
+            transform: translateY(-1px);
+        }
+
+        .btn:active {
+            transform: translateY(1px);
+        }
+
+        .btn.active {
+            background: linear-gradient(135deg, rgba(37, 99, 235, 0.45) 0%, rgba(29, 78, 216, 0.6) 100%) !important;
+            border-color: #3b82f6 !important;
+            color: #ffffff !important;
+            box-shadow: 0 0 16px rgba(59, 130, 246, 0.5) !important;
+            font-weight: 700;
+        }
+
+        .btn.active i {
+            color: #60a5fa !important;
+        }
+
+        /* TOGGLE BUTTONS (Dedicated Design for Binary ON/OFF Toggles) */
+        .btn-toggle {
+            background: rgba(255, 255, 255, 0.05);
+            border: 1px solid rgba(255, 255, 255, 0.12);
+            color: var(--text-dim);
+            padding: 8px 14px;
+            border-radius: 10px;
+            font-size: 0.8rem;
+            font-weight: 600;
+            cursor: pointer;
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
+            user-select: none;
+            position: relative;
+        }
+
+        .btn-toggle:hover {
+            background: rgba(255, 255, 255, 0.1);
+            border-color: rgba(255, 255, 255, 0.25);
+            color: #fff;
+        }
+
+        .btn-toggle.active, .btn-toggle.active-blue {
+            background: linear-gradient(135deg, rgba(37, 99, 235, 0.35) 0%, rgba(29, 78, 216, 0.55) 100%) !important;
+            border-color: #3b82f6 !important;
+            color: #ffffff !important;
+            box-shadow: 0 0 16px rgba(59, 130, 246, 0.45), inset 0 0 8px rgba(59, 130, 246, 0.25) !important;
+            font-weight: 700;
+        }
+
+        .btn-toggle.active i, .btn-toggle.active-blue i {
+            color: #60a5fa !important;
+            filter: drop-shadow(0 0 6px rgba(96, 165, 250, 0.8));
+        }
+
+        .btn-toggle .toggle-pill {
+            display: inline-block;
+            padding: 2px 7px;
+            border-radius: 10px;
+            font-size: 0.68rem;
+            font-weight: 700;
+            background: rgba(255, 255, 255, 0.08);
+            color: var(--text-dim);
+            letter-spacing: 0.5px;
+            transition: all 0.25s ease;
+        }
+
+        .btn-toggle.active .toggle-pill, .btn-toggle.active-blue .toggle-pill {
+            background: #2563eb;
+            color: #ffffff;
+            box-shadow: 0 0 8px rgba(37, 99, 235, 0.7);
+        }
+
+        /* AMPLIFIER MASTER POWER TOGGLE BUTTON */
+        .amp-power-toggle-btn {
+            width: 56px;
+            height: 56px;
+            border-radius: 14px;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 1.7rem;
+            cursor: pointer;
+            outline: none;
+            user-select: none;
+            transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
+            position: relative;
+            border: 2px solid transparent;
+        }
+
+        /* STANDBY STATE (RED) */
+        .amp-power-toggle-btn.pwr-standby {
+            background: rgba(239, 68, 68, 0.12) !important;
+            border-color: rgba(239, 68, 68, 0.6) !important;
+            color: #ef4444 !important;
+            box-shadow: 0 0 16px rgba(239, 68, 68, 0.25), inset 0 0 10px rgba(239, 68, 68, 0.1) !important;
+        }
+        .amp-power-toggle-btn.pwr-standby:hover:not(:disabled) {
+            background: rgba(239, 68, 68, 0.22) !important;
+            border-color: #ef4444 !important;
+            box-shadow: 0 0 24px rgba(239, 68, 68, 0.5), inset 0 0 12px rgba(239, 68, 68, 0.2) !important;
+            transform: scale(1.04);
+        }
+
+        /* ACTIVE / PASS STATE (GREEN) */
+        .amp-power-toggle-btn.pwr-active {
+            background: rgba(16, 185, 129, 0.15) !important;
+            border-color: rgba(16, 185, 129, 0.8) !important;
+            color: #10b981 !important;
+            box-shadow: 0 0 20px rgba(16, 185, 129, 0.4), inset 0 0 10px rgba(16, 185, 129, 0.15) !important;
+        }
+        .amp-power-toggle-btn.pwr-active:hover:not(:disabled) {
+            background: rgba(16, 185, 129, 0.25) !important;
+            border-color: #10b981 !important;
+            box-shadow: 0 0 28px rgba(16, 185, 129, 0.65), inset 0 0 14px rgba(16, 185, 129, 0.25) !important;
+            transform: scale(1.04);
+        }
+
+        /* TRANSITIONING STATE (BLINKING BLUE / NEON CYAN) */
+        .amp-power-toggle-btn.pwr-transitioning {
+            background: rgba(0, 229, 255, 0.15) !important;
+            border-color: #00e5ff !important;
+            color: #00e5ff !important;
+            cursor: not-allowed !important;
+            pointer-events: none !important;
+            animation: amp-pwr-pulse-blue 0.8s infinite alternate ease-in-out !important;
+        }
+
+        @keyframes amp-pwr-pulse-blue {
+            0% {
+                box-shadow: 0 0 8px rgba(0, 229, 255, 0.3), inset 0 0 6px rgba(0, 229, 255, 0.2);
+                border-color: rgba(0, 229, 255, 0.4);
+                opacity: 0.65;
+                transform: scale(0.98);
+            }
+            100% {
+                box-shadow: 0 0 28px rgba(0, 229, 255, 0.9), inset 0 0 16px rgba(0, 229, 255, 0.45);
+                border-color: #00e5ff;
+                opacity: 1;
+                transform: scale(1.03);
+            }
+        }
+
+        /* MODERN TOGGLE SWITCH */
+        .toggle-switch {
+            position: relative;
+            display: inline-block;
+            width: 44px;
+            height: 24px;
+            vertical-align: middle;
+            flex-shrink: 0;
+        }
+        .toggle-switch input {
+            opacity: 0;
+            width: 0;
+            height: 0;
+        }
+        .toggle-slider {
+            position: absolute;
+            cursor: pointer;
+            top: 0;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            background-color: rgba(255, 255, 255, 0.12);
+            border: 1px solid rgba(255, 255, 255, 0.2);
+            transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+            border-radius: 24px;
+        }
+        .toggle-slider:before {
+            position: absolute;
+            content: "";
+            height: 16px;
+            width: 16px;
+            left: 3px;
+            bottom: 3px;
+            background-color: #94a3b8;
+            transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+            border-radius: 50%;
+        }
+        .toggle-switch input:checked + .toggle-slider {
+            background: linear-gradient(135deg, #1d4ed8 0%, #2563eb 100%);
+            border-color: #3b82f6;
+            box-shadow: 0 0 12px rgba(59, 130, 246, 0.5);
+        }
+        .toggle-switch input:checked + .toggle-slider:before {
+            transform: translateX(20px);
+            background-color: #ffffff;
+            box-shadow: 0 0 8px rgba(255, 255, 255, 0.8);
+        }
+
+        /* SEGMENTED GROUP (Dedicated Design for Option Selector / Governor Modes) */
+        .segmented-group {
+            display: inline-flex;
+            background: rgba(0, 0, 0, 0.45);
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            border-radius: 10px;
+            padding: 3px;
+            gap: 2px;
+            align-items: center;
+        }
+
+        .segmented-btn {
+            background: transparent;
+            border: none;
+            color: var(--text-dim);
+            padding: 5px 12px;
+            border-radius: 7px;
+            font-size: 0.76rem;
+            font-weight: 600;
+            cursor: pointer;
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            transition: all 0.2s ease;
+            user-select: none;
+        }
+
+        .segmented-btn:hover {
+            color: #fff;
+            background: rgba(255, 255, 255, 0.06);
+        }
+
+        .segmented-btn.active {
+            background: linear-gradient(135deg, #0284c7 0%, #1d4ed8 100%) !important;
+            color: #ffffff !important;
+            font-weight: 700;
+            box-shadow: 0 2px 10px rgba(14, 165, 233, 0.4) !important;
+        }
+
+        .segmented-btn.active i {
+            color: #ffffff !important;
+        }
+
+        .segmented-btn.active-green {
+            background: linear-gradient(135deg, #16a34a 0%, #15803d 100%) !important;
+            color: #ffffff !important;
+            font-weight: 700;
+            box-shadow: 0 2px 10px rgba(22, 163, 74, 0.4) !important;
+        }
+
+        .segmented-btn.active-red {
+            background: linear-gradient(135deg, #dc2626 0%, #b91c1c 100%) !important;
+            color: #ffffff !important;
+            font-weight: 700;
+            box-shadow: 0 2px 10px rgba(220, 38, 38, 0.4) !important;
+        }
+
+        .btn-group {
+            display: flex;
+            gap: 8px;
+            margin-top: 14px;
+            flex-wrap: wrap;
+        }
+
+        .btn-mode, .btn-tweak {
+            flex: 1 1 auto;
+            text-align: center;
+            justify-content: center;
+            transition: all 0.25s ease;
+            font-size: 0.78rem;
+            padding: 7px 10px;
+        }
+
+        .btn-mode.active, .btn-tweak.active {
+            background: linear-gradient(135deg, #0284c7 0%, #1d4ed8 100%) !important;
+            border-color: #38bdf8 !important;
+            color: #ffffff !important;
+            box-shadow: 0 0 16px rgba(14, 165, 233, 0.5) !important;
+            font-weight: 700;
+        }
+
+        .btn-mode.active i, .btn-tweak.active i {
+            color: #ffffff !important;
+        }
+
+        .btn-mode.locked-active, .btn-tweak.locked-active {
+            background: linear-gradient(135deg, rgba(2, 132, 199, 0.45) 0%, rgba(29, 78, 216, 0.55) 100%) !important;
+            border: 1px solid rgba(56, 189, 248, 0.6) !important;
+            color: #bae6fd !important;
+            box-shadow: 0 0 12px rgba(14, 165, 233, 0.3) !important;
+            font-weight: 700 !important;
+            cursor: not-allowed !important;
+            opacity: 0.9 !important;
+        }
+
+        .btn-mode.locked-active i, .btn-tweak.locked-active i {
+            color: #7dd3fc !important;
+            margin-right: 4px;
+        }
+
+        .btn-lang {
+            padding: 6px 12px;
+            border-color: rgba(14, 165, 233, 0.4);
+            font-weight: 700;
+            letter-spacing: 0.5px;
+            background: rgba(14, 165, 233, 0.12);
+            color: #38bdf8;
+        }
+
+        .btn-lang:hover {
+            background: rgba(14, 165, 233, 0.25);
+            border-color: #38bdf8;
+            box-shadow: 0 0 10px rgba(14, 165, 233, 0.3);
+        }
+
+        .btn-primary {
+            background: linear-gradient(135deg, rgba(0, 229, 255, 0.2), rgba(59, 130, 246, 0.2));
+            border-color: var(--accent);
+            color: #fff;
+        }
+
+        .btn-logout {
+            background: rgba(239, 68, 68, 0.18);
+            border: 1px solid rgba(239, 68, 68, 0.45);
+            color: #fca5a5;
+            font-weight: 600;
+        }
+
+        .btn-logout:hover {
+            background: #ef4444;
+            border-color: #ef4444;
+            color: #ffffff;
+            box-shadow: 0 0 12px rgba(239, 68, 68, 0.45);
+            transform: translateY(-1px);
+        }
+
+        /* TRACK HERO & MARQUEE */
+        .track-hero {
+            display: flex;
+            align-items: center;
+            gap: 14px;
+            background: rgba(0, 0, 0, 0.25);
+            border-radius: 12px;
+            padding: 12px;
+            margin-bottom: 12px;
+            border: 1px solid rgba(255, 255, 255, 0.05);
+        }
+
+        .track-art {
+            width: 52px;
+            height: 52px;
+            border-radius: 10px;
+            background: linear-gradient(135deg, rgba(168, 85, 247, 0.2), rgba(0, 229, 255, 0.2));
+            border: 1px solid rgba(168, 85, 247, 0.4);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 1.5rem;
+            color: #38bdf8;
+            flex-shrink: 0;
+            box-shadow: 0 0 14px rgba(56, 189, 248, 0.3);
+            overflow: hidden;
+            position: relative;
+            transition: box-shadow 0.2s ease, border-color 0.2s ease, background 0.2s ease;
+        }
+
+        .track-art.has-cover {
+            box-shadow: none !important;
+            border: 1px solid rgba(255, 255, 255, 0.12);
+            background: rgba(0, 0, 0, 0.3);
+        }
+
+        .track-cover-img {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            border-radius: 9px;
+            display: block;
+        }
+
+        .track-info {
+            flex: 1;
+            overflow: hidden;
+            min-width: 0;
+        }
+
+        .marquee-box {
+            overflow: hidden;
+            white-space: nowrap;
+            position: relative;
+            width: 100%;
+        }
+
+        .track-title {
+            display: inline-block;
+            font-size: 0.95rem;
+            font-weight: 700;
+            color: #fff;
+        }
+
+        .track-artist {
+            display: inline-block;
+            font-size: 0.78rem;
+            color: var(--accent-cyan);
+            margin-top: 2px;
+        }
+
+        /* MEDIA CONTROLS */
+        .media-controls {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 12px;
+            margin-top: 2px;
+            margin-bottom: 12px;
+        }
+
+        .btn-media {
+            background: rgba(255, 255, 255, 0.08);
+            border: 1px solid rgba(255, 255, 255, 0.15);
+            color: #fff;
+            width: 38px;
+            height: 38px;
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            cursor: pointer;
+            font-size: 0.95rem;
+            transition: all 0.2s ease;
+        }
+
+        .btn-media:hover {
+            background: rgba(0, 229, 255, 0.2);
+            border-color: var(--accent-cyan);
+            color: var(--accent-cyan);
+            transform: scale(1.08);
+        }
+
+        .btn-media.btn-play {
+            width: 44px;
+            height: 44px;
+            background: linear-gradient(135deg, rgba(0, 229, 255, 0.25), rgba(168, 85, 247, 0.25));
+            border-color: rgba(0, 229, 255, 0.4);
+            font-size: 1.1rem;
+        }
+
+        .btn-media.btn-play:hover {
+            background: linear-gradient(135deg, rgba(0, 229, 255, 0.4), rgba(168, 85, 247, 0.4));
+            box-shadow: 0 0 14px rgba(0, 229, 255, 0.4);
+        }
+
+        .custom-select {
+            background: #141724;
+            color: #fff;
+            border: 1px solid rgba(255, 255, 255, 0.15);
+            border-radius: 6px;
+            padding: 5px 10px;
+            font-size: 0.78rem;
+            font-weight: 600;
+            outline: none;
+            cursor: pointer;
+            transition: border-color 0.2s;
+            max-width: 100%;
+            min-width: 0;
+            box-sizing: border-box;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+            overflow: hidden;
+        }
+
+        .custom-select:focus {
+            border-color: var(--accent-cyan);
+        }
+
+        /* PIPELINE FLOW */
+        .pipeline-flow {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            background: rgba(0, 0, 0, 0.3);
+            border-radius: 10px;
+            padding: 8px 12px;
+            margin-bottom: 12px;
+            border: 1px solid rgba(255, 255, 255, 0.04);
+            font-size: 0.72rem;
+        }
+
+        .pipe-node {
+            text-align: center;
+        }
+
+        .pipe-label {
+            font-size: 0.65rem;
+            color: var(--text-dim);
+            letter-spacing: 0.5px;
+            margin-bottom: 2px;
+        }
+
+        .pipe-val {
+            font-weight: 700;
+            color: #fff;
+        }
+
+        .pipe-arrow {
+            color: var(--text-dim);
+            font-size: 0.7rem;
+        }
+
+        /* SLIDER CONTAINER */
+        .slider-container {
+            margin: 12px 0 6px 0;
+            padding: 10px 12px;
+            background: rgba(0, 0, 0, 0.2);
+            border-radius: 10px;
+            border: 1px solid rgba(255, 255, 255, 0.04);
+        }
+
+        .slider-header {
+            display: flex;
+            justify-content: space-between;
+            font-size: 0.75rem;
+            color: var(--text-muted);
+            margin-bottom: 8px;
+        }
+
+        input[type=range] {
+            width: 100%;
+            height: 6px;
+            border-radius: 5px;
+            background: rgba(255, 255, 255, 0.12);
+            outline: none;
+            -webkit-appearance: none;
+        }
+
+        input[type=range]::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            appearance: none;
+            width: 18px;
+            height: 18px;
+            border-radius: 50%;
+            background: var(--accent);
+            cursor: pointer;
+            box-shadow: 0 0 10px var(--accent);
+        }
+
+        /* USB DEVICE CARDS */
+        .usb-device-card {
+            background: rgba(0, 0, 0, 0.2);
+            border: 1px solid rgba(255, 255, 255, 0.06);
+            border-radius: 10px;
+            padding: 9px 12px;
+            margin-bottom: 8px;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            font-size: 0.78rem;
+        }
+
+        .usb-device-icon {
+            font-size: 1.1rem;
+            color: var(--accent-cyan);
+            width: 24px;
+            text-align: center;
+        }
+
+        /* MANUAL TWEAKS CARD */
+        .setting-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+            gap: 10px;
+        }
+
+        .setting-item {
+            background: rgba(0, 0, 0, 0.22);
+            border: 1px solid rgba(255, 255, 255, 0.05);
+            border-radius: 12px;
+            padding: 10px 12px;
+        }
+
+        /* TERMINAL */
+        .cmd-input-group {
+            display: flex;
+            gap: 8px;
+        }
+
+        .cmd-input {
+            flex: 1;
+            background: rgba(0, 0, 0, 0.35);
+            border: 1px solid rgba(255, 255, 255, 0.12);
+            color: #fff;
+            padding: 8px 12px;
+            border-radius: 10px;
+            outline: none;
+            font-family: monospace;
+            font-size: 0.8rem;
+        }
+
+        .cmd-input:focus {
+            border-color: var(--accent);
+            box-shadow: 0 0 10px var(--accent-glow);
+        }
+
+        .terminal {
+            background: #020408;
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            border-radius: 10px;
+            padding: 12px;
+            color: #38bdf8;
+            font-family: monospace;
+            font-size: 0.75rem;
+            height: 140px;
+            overflow-y: auto;
+            white-space: pre-wrap;
+            word-break: break-all;
+        }
+
+        .toast {
+            position: fixed;
+            bottom: 24px;
+            right: 24px;
+            background: rgba(15, 23, 42, 0.95);
+            border: 1px solid var(--accent);
+            color: #fff;
+            padding: 12px 20px;
+            border-radius: 12px;
+            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.6);
+            font-size: 0.85rem;
+            font-weight: 600;
+            display: none;
+            z-index: 9999;
+            backdrop-filter: blur(12px);
+            -webkit-backdrop-filter: blur(12px);
+            animation: slide-up 0.25s ease;
+            max-width: 90vw;
+            box-sizing: border-box;
+            pointer-events: none;
+        }
+
+        @media (max-width: 640px) {
+            .toast {
+                left: 50%;
+                right: auto;
+                transform: translateX(-50%);
+                bottom: 20px;
+                text-align: center;
+                width: max-content;
+                max-width: 90vw;
+            }
+        }
+
+        @keyframes slide-up {
+            from { transform: translateY(20px); opacity: 0; }
+            to { transform: translateY(0); opacity: 1; }
+        }
+
+        /* INPUT FIELD STYLES (Used in Card 8) */
+        .login-input-wrap {
+            position: relative;
+            display: flex;
+            align-items: center;
+        }
+
+        .login-input-wrap i.prefix-icon {
+            position: absolute;
+            left: 14px;
+            color: var(--text-dim);
+            font-size: 0.85rem;
+            pointer-events: none;
+        }
+
+        .login-input {
+            width: 100%;
+            padding: 12px 14px 12px 38px;
+            background: rgba(0, 0, 0, 0.45);
+            border: 1px solid rgba(255, 255, 255, 0.12);
+            border-radius: 10px;
+            color: #fff;
+            font-size: 0.88rem;
+            font-family: inherit;
+            transition: all 0.2s;
+            outline: none;
+        }
+
+        .login-input:focus {
+            border-color: var(--accent-cyan);
+            box-shadow: 0 0 12px rgba(56, 189, 248, 0.25);
+            background: rgba(0, 0, 0, 0.65);
+        }
+
+        .login-toggle-eye {
+            position: absolute;
+            right: 12px;
+            background: none;
+            border: none;
+            color: var(--text-dim);
+            cursor: pointer;
+            font-size: 0.9rem;
+            padding: 4px;
+        }
+
+        .login-toggle-eye:hover {
+            color: #fff;
+        }
+
+        /* ==========================================================================
+           DRAWER, MULTI-VIEW & SPECTRUM ANALYZER STYLES
+           ========================================================================== */
+        .drawer-backdrop {
+            position: fixed;
+            top: 0; left: 0; right: 0; bottom: 0;
+            background: rgba(0, 0, 0, 0.72);
+            backdrop-filter: blur(5px);
+            -webkit-backdrop-filter: blur(5px);
+            z-index: 1000;
+            opacity: 0;
+            pointer-events: none;
+            transition: opacity 0.25s ease;
+        }
+        .drawer-backdrop.open {
+            opacity: 1;
+            pointer-events: auto;
+        }
+        .app-drawer {
+            position: fixed;
+            top: 0; left: 0; bottom: 0;
+            width: 300px;
+            max-width: 85vw;
+            background: #090e17;
+            border-right: 1px solid var(--border-color);
+            box-shadow: 10px 0 40px rgba(0, 0, 0, 0.75);
+            z-index: 1001;
+            transform: translateX(-100%);
+            transition: transform 0.28s cubic-bezier(0.16, 1, 0.3, 1);
+            display: flex;
+            flex-direction: column;
+        }
+        .app-drawer.open {
+            transform: translateX(0);
+        }
+        .drawer-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 20px 18px 14px 18px;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+        }
+        .drawer-title {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            font-size: 1.1rem;
+            font-weight: 700;
+            color: var(--text-main);
+            letter-spacing: 0.5px;
+        }
+        .drawer-close-btn {
+            background: none;
+            border: none;
+            color: var(--text-muted);
+            font-size: 1.15rem;
+            cursor: pointer;
+            padding: 6px 8px;
+            border-radius: 6px;
+            transition: all 0.2s;
+        }
+        .drawer-close-btn:hover {
+            color: var(--text-main);
+            background: rgba(255, 255, 255, 0.08);
+        }
+        .drawer-subtitle {
+            padding: 6px 18px 14px 18px;
+            font-size: 0.72rem;
+            color: var(--text-dim);
+            text-transform: uppercase;
+            letter-spacing: 0.8px;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+        }
+        .drawer-nav {
+            flex: 1;
+            padding: 16px 12px;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+            overflow-y: auto;
+        }
+        .drawer-nav-item {
+            display: flex;
+            align-items: center;
+            gap: 14px;
+            padding: 13px 16px;
+            background: transparent;
+            border: 1px solid transparent;
+            border-radius: 10px;
+            color: var(--text-muted);
+            font-size: 0.88rem;
+            font-weight: 600;
+            cursor: pointer;
+            text-align: left;
+            transition: all 0.2s ease;
+        }
+        .drawer-nav-item i {
+            font-size: 1.15rem;
+            width: 24px;
+            text-align: center;
+            color: var(--accent-cyan);
+        }
+        .drawer-nav-item:hover {
+            color: var(--text-main);
+            background: rgba(56, 189, 248, 0.08);
+            border-color: rgba(56, 189, 248, 0.15);
+        }
+        .drawer-nav-item.active {
+            color: #fff;
+            background: linear-gradient(90deg, rgba(0, 229, 255, 0.18), rgba(0, 229, 255, 0.04));
+            border-color: var(--accent);
+            box-shadow: 0 0 16px rgba(0, 229, 255, 0.2);
+        }
+        .drawer-nav-item.active i {
+            color: var(--accent);
+            text-shadow: 0 0 8px var(--accent-glow);
+        }
+        .drawer-footer {
+            padding: 14px 18px;
+            border-top: 1px solid rgba(255, 255, 255, 0.06);
+            background: rgba(0, 0, 0, 0.25);
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+        }
+        .drawer-footer-status {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            font-size: 0.78rem;
+            color: var(--text-muted);
+        }
+        .btn-drawer-toggle {
+            background: rgba(16, 24, 38, 0.9);
+            border: 1px solid var(--border-color);
+            color: var(--accent-cyan);
+            font-size: 1.15rem;
+            padding: 8px 12px;
+            border-radius: 8px;
+            cursor: pointer;
+            transition: all 0.2s ease;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        .btn-drawer-toggle:hover {
+            background: rgba(56, 189, 248, 0.15);
+            border-color: var(--accent-cyan);
+            box-shadow: 0 0 12px rgba(56, 189, 248, 0.3);
+        }
+
+        /* INDUSTRIAL MODAL DIALOG */
+        .modal-backdrop {
+            position: fixed;
+            top: 0;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            background: rgba(0, 0, 0, 0.75);
+            backdrop-filter: blur(8px);
+            -webkit-backdrop-filter: blur(8px);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            z-index: 10000;
+            padding: 16px;
+            opacity: 0;
+            pointer-events: none;
+            transition: opacity 0.25s ease;
+        }
+
+        .modal-backdrop.open {
+            opacity: 1;
+            pointer-events: auto;
+        }
+
+        .modal-dialog {
+            background: #0f172a;
+            border: 1px solid rgba(255, 255, 255, 0.12);
+            border-radius: 16px;
+            box-shadow: 0 20px 40px rgba(0, 0, 0, 0.7);
+            width: 100%;
+            max-width: 440px;
+            overflow: hidden;
+            transform: scale(0.95);
+            transition: transform 0.25s ease;
+        }
+
+        .modal-backdrop.open .modal-dialog {
+            transform: scale(1);
+        }
+
+        .modal-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 16px 20px;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+            background: rgba(0, 0, 0, 0.25);
+        }
+
+        .modal-close-btn {
+            background: none;
+            border: none;
+            color: var(--text-dim);
+            font-size: 1.1rem;
+            cursor: pointer;
+            padding: 4px;
+            border-radius: 6px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            transition: color 0.2s;
+        }
+
+        .modal-close-btn:hover {
+            color: #fff;
+        }
+
+        /* View Navigation Tabs */
+        .view-tabs {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            background: rgba(13, 18, 29, 0.85);
+            padding: 6px 8px;
+            border-radius: 12px;
+            border: 1px solid var(--border-color);
+            margin-bottom: 20px;
+            overflow-x: auto;
+            -webkit-overflow-scrolling: touch;
+            scrollbar-width: none;
+            -ms-overflow-style: none;
+        }
+        .view-tabs::-webkit-scrollbar {
+            display: none;
+        }
+        .view-tab-btn,
+        .view-tab {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            padding: 8px 16px;
+            background: transparent;
+            border: 1px solid transparent;
+            border-radius: 8px;
+            color: var(--text-muted);
+            font-size: 0.82rem;
+            font-weight: 600;
+            cursor: pointer;
+            white-space: nowrap;
+            transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+            user-select: none;
+        }
+        .view-tab-btn:hover,
+        .view-tab:hover {
+            color: var(--text-main);
+            background: rgba(255, 255, 255, 0.06);
+            border-color: rgba(255, 255, 255, 0.1);
+        }
+        .view-tab-btn.active,
+        .view-tab.active {
+            color: #fff;
+            background: rgba(0, 229, 255, 0.15);
+            border-color: var(--accent);
+            box-shadow: 0 0 14px rgba(0, 229, 255, 0.25);
+        }
+        .view-tab-btn i,
+        .view-tab i {
+            font-size: 0.9rem;
+            color: var(--accent-cyan);
+            transition: color 0.2s;
+        }
+        .view-tab-btn.active i,
+        .view-tab.active i {
+            color: var(--accent);
+        }
+
+        /* App View Containers (Drawer Menu Views) */
+        .app-view {
+            display: none;
+            width: 100%;
+        }
+        .app-view.active {
+            display: block;
+        }
+
+        /* Category Tab Content Containers (Inside Views) */
+        .panel-tab-content,
+        .amp-tab-content,
+        .analyzer-tab-content {
+            display: none;
+            width: 100%;
+        }
+        .panel-tab-content.active,
+        .amp-tab-content.active,
+        .analyzer-tab-content.active {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+            gap: 16px;
+            margin-bottom: 18px;
+        }
+
+        .btn-warning {
+            background: rgba(245, 158, 11, 0.16);
+            border-color: rgba(245, 158, 11, 0.45);
+            color: #fbbf24;
+        }
+        .btn-warning:hover {
+            background: rgba(245, 158, 11, 0.28);
+            border-color: #f59e0b;
+            color: #fff;
+        }
+        .btn-danger {
+            background: rgba(239, 68, 68, 0.16);
+            border-color: rgba(239, 68, 68, 0.45);
+            color: #fca5a5;
+        }
+        .btn-danger:hover {
+            background: rgba(239, 68, 68, 0.3);
+            border-color: #ef4444;
+            color: #fff;
+        }
+
+        /* Spectrum Visualizer Layout */
+        .spectrum-container {
+            display: flex;
+            gap: 4px;
+            height: 205px;
+            align-items: stretch;
+            padding: 12px 8px 6px 8px;
+            background: rgba(6, 9, 14, 0.88);
+            border: 1px solid var(--border-color);
+            border-radius: 10px;
+            margin-top: 10px;
+            position: relative;
+            overflow: hidden;
+            box-sizing: border-box;
+        }
+        .spectrum-band-col {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            height: 100%;
+            justify-content: flex-end;
+            position: relative;
+            min-width: 0;
+        }
+        .spectrum-bar-stage {
+            flex: 1;
+            width: 100%;
+            position: relative;
+            display: flex;
+            align-items: flex-end;
+            justify-content: center;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+            overflow: hidden;
+        }
+        .spectrum-label-slot {
+            width: 100%;
+            height: 20px;
+            flex-shrink: 0;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding-top: 3px;
+        }
+        .spectrum-bar-fill {
+            width: 100%;
+            border-radius: 3px 3px 0 0;
+            transition: height 0.08s ease-out;
+            min-height: 2px;
+        }
+        .spectrum-bar-fill.left {
+            background: linear-gradient(180deg, #ef4444 0%, #f59e0b 25%, #10b981 60%, #00e5ff 100%);
+            box-shadow: 0 0 8px rgba(0, 229, 255, 0.25);
+        }
+        .spectrum-bar-fill.right {
+            background: linear-gradient(180deg, #ef4444 0%, #f59e0b 30%, #eab308 65%, #d97706 100%);
+            box-shadow: 0 0 8px rgba(245, 158, 11, 0.25);
+        }
+        .spectrum-bar-fill.fx-fire {
+            background: linear-gradient(180deg, #fff176 0%, #ff9800 35%, #f44336 75%, #b71c1c 100%) !important;
+            box-shadow: 0 0 10px rgba(255, 87, 34, 0.4) !important;
+        }
+        .spectrum-bar-fill.fx-neon {
+            background: linear-gradient(180deg, #f472b6 0%, #c084fc 45%, #38bdf8 100%) !important;
+            box-shadow: 0 0 12px rgba(192, 132, 252, 0.45) !important;
+        }
+        .spectrum-bar-fill.fx-mirror {
+            background: linear-gradient(180deg, #38bdf8 0%, #10b981 50%, #38bdf8 100%) !important;
+            opacity: 0.9;
+        }
+        .spectrum-bar-fill.fx-dots {
+            background: repeating-linear-gradient(0deg, var(--accent) 0px, var(--accent) 4px, transparent 4px, transparent 7px) !important;
+        }
+        .spectrum-peak-dot {
+            width: 100%;
+            height: 3px;
+            background: #fff;
+            border-radius: 2px;
+            position: absolute;
+            left: 0;
+            transition: bottom 0.12s ease-out;
+            box-shadow: 0 0 6px #fff;
+            z-index: 2;
+        }
+        .spectrum-label {
+            font-size: 0.6rem;
+            color: var(--text-muted);
+            margin-top: 0;
+            font-family: 'JetBrains Mono', monospace;
+            text-align: center;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            width: 100%;
+            line-height: 1;
+        }
+
+        .vu-meter-box {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            margin: 10px 0;
+        }
+        .vu-meter-label {
+            width: 52px;
+            font-size: 0.78rem;
+            font-weight: 700;
+        }
+        .vu-meter-track {
+            flex: 1;
+            height: 18px;
+            background: rgba(0, 0, 0, 0.65);
+            border-radius: 4px;
+            border: 1px solid var(--border-color);
+            position: relative;
+            overflow: hidden;
+        }
+        .vu-meter-bar {
+            height: 100%;
+            width: 0%;
+            border-radius: 3px;
+            transition: width 0.06s ease-out;
+        }
+        .vu-meter-bar.left {
+            background: linear-gradient(90deg, #10b981 0%, #10b981 65%, #f59e0b 85%, #ef4444 100%);
+        }
+        .vu-meter-bar.right {
+            background: linear-gradient(90deg, #38bdf8 0%, #38bdf8 65%, #f59e0b 85%, #ef4444 100%);
+        }
+        .vu-meter-val {
+            width: 64px;
+            font-size: 0.78rem;
+            font-family: monospace;
+            text-align: right;
+            color: var(--text-main);
+        }
+
+        @media (max-width: 640px) {
+            .header-inner { padding: 10px 14px; gap: 10px; }
+            .main-content { padding: 14px 12px 28px 12px; }
+            .grid,
+            .panel-tab-content.active,
+            .amp-tab-content.active,
+            .analyzer-tab-content.active { grid-template-columns: 1fr; }
+            .brand h1 { font-size: 1.05rem; }
+            .btn { font-size: 0.72rem; padding: 6px 10px; }
+            .custom-select { font-size: 0.74rem; }
+            .stat-row { flex-wrap: wrap; gap: 6px; }
+            .stat-row .custom-select { max-width: 100%; width: 100%; }
+        }
+
+        /* Language Dropdown Popover */
+        .jacktor-lang-dropdown {
+            position: fixed;
+            z-index: 10000;
+            min-width: 220px;
+            background: #0d121d;
+            border: 1px solid var(--border-color);
+            border-radius: 12px;
+            box-shadow: 0 12px 32px rgba(0, 0, 0, 0.7);
+            padding: 6px;
+            display: none;
+        }
+        .jacktor-lang-dropdown.active {
+            display: block;
+        }
+        .lang-dropdown-header {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            padding: 6px 10px;
+            font-size: 0.68rem;
+            font-weight: 700;
+            color: var(--accent-cyan);
+            border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+            margin-bottom: 4px;
+            font-family: 'JetBrains Mono', monospace;
+        }
+        .lang-dropdown-list {
+            display: flex;
+            flex-direction: column;
+            gap: 2px;
+            max-height: 260px;
+            overflow-y: auto;
+        }
+        .lang-dropdown-item {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            padding: 8px 10px;
+            border-radius: 6px;
+            cursor: pointer;
+            user-select: none;
+        }
+        .lang-dropdown-item:hover {
+            background: rgba(56, 189, 248, 0.12);
+        }
+        .lang-dropdown-item.active {
+            background: rgba(16, 185, 129, 0.15);
+            font-weight: 600;
+        }
+        .lang-flag { font-size: 1.15rem; }
+        .lang-info { display: flex; flex-direction: column; flex: 1; }
+        .lang-name { font-size: 0.82rem; color: var(--text-main); }
+        .lang-code { font-size: 0.65rem; color: var(--text-dim); font-family: 'JetBrains Mono', monospace; }
+        .lang-check { color: var(--accent-green); font-size: 0.8rem; }
+    </style>
+</head>
+<body>
+
+    <!-- MAIN DASHBOARD CONTAINER -->
+    <div id="dashboard-container">
+
+    <!-- NAVIGATION DRAWER BACKDROP & SIDEBAR -->
+    <div id="drawer-backdrop" class="drawer-backdrop" onclick="closeDrawer()"></div>
+    <aside id="app-drawer" class="app-drawer">
+        <div class="drawer-header">
+            <div class="drawer-title">
+                <i class="fa-solid fa-wave-square" style="color: var(--accent);"></i>
+                <span>Jacktor Audio</span>
+            </div>
+            <button class="drawer-close-btn" onclick="closeDrawer()" title="Close Drawer"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+        <div class="drawer-subtitle" data-i18n="drawer_subtitle">Navigation & Systems</div>
+        <nav class="drawer-nav">
+            <button class="drawer-nav-item active" id="nav-item-panel" onclick="switchView('panel')">
+                <i class="fa-solid fa-tablet-screen-button"></i>
+                <span data-i18n="nav_panel">Panel</span>
+            </button>
+            <button class="drawer-nav-item" id="nav-item-amplifier" onclick="switchView('amplifier')">
+                <i class="fa-solid fa-bolt-lightning"></i>
+                <span data-i18n="nav_amplifier">Amplifier</span>
+            </button>
+            <button class="drawer-nav-item" id="nav-item-analyzer" onclick="switchView('analyzer')">
+                <i class="fa-solid fa-chart-simple"></i>
+                <span data-i18n="nav_analyzer">Audio Analyzer Amplifier</span>
+            </button>
+        </nav>
+        <div class="drawer-footer">
+            <div class="drawer-footer-status">
+                <span class="badge-dot" style="display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--accent-green); box-shadow: 0 0 6px var(--accent-green);"></span>
+                <span id="drawer-amp-status-text">Amp: Connected</span>
+            </div>
+            <small style="color: var(--text-dim); font-size: 0.72rem;">Jacktor Audio Ecosystem v1.0</small>
+        </div>
+    </aside>
+
+    <!-- HEADER (Full-Width Top Navbar) -->
+    <header class="header">
+        <div class="header-inner">
+            <div style="display: flex; align-items: center; gap: 14px;">
+                <button class="btn-drawer-toggle" id="btn-drawer-open" onclick="toggleDrawer()" title="Open Navigation Drawer">
+                    <i class="fa-solid fa-bars"></i>
+                </button>
+                <div class="brand">
+                    <div class="brand-icon"><i class="fa-solid fa-bolt"></i></div>
+                    <div>
+                        <h1 data-i18n="title_app">JACKTOR AUDIO FRAMEWORK</h1>
+                        <p data-i18n="subtitle_app">Hi-Fi Amplifier DSP & Bit-Perfect Engine • Universal Android</p>
+                    </div>
+                </div>
+            </div>
+            <div class="header-actions">
+                <span class="badge active-green" id="badge-live" data-i18n="badge_live"><i class="fa-solid fa-circle-dot badge-dot" id="badge-live-dot"></i> <span id="badge-live-text">ONLINE</span></span>
+                <span class="badge" id="badge-ssh" style="cursor: pointer;" onclick="openSshCard()" title="SSH Server Endpoint (Click to view)"><i class="fa-solid fa-terminal"></i> SSH: ...</span>
+                <span class="badge" id="badge-ip"><i class="fa-solid fa-network-wired"></i> IP: ...</span>
+                <button class="btn btn-lang" onclick="window.jacktorI18n ? window.jacktorI18n.toggleSelector(this) : toggleLanguage()" id="btn-lang" title="Select Language / Pilih Bahasa"><i class="fa-solid fa-globe"></i> <span id="lang-label">ID</span></button>
+                <button class="btn btn-logout" onclick="handleLogout()" id="btn-header-logout" title="Logout Session"><i class="fa-solid fa-right-from-bracket"></i> <span data-i18n="btn_logout">Logout</span></button>
+            </div>
+        </div>
+    </header>
+
+    <!-- MAIN CONTENT CONTAINER -->
+    <main class="main-content">
+
+    <!-- VIEW 1: PANEL (Android System & Tweaks) -->
+    <div id="view-panel" class="app-view active">
+
+    <!-- Panel Category Tabs -->
+    <div class="view-tabs" id="panel-tabs">
+        <button class="view-tab-btn active" id="tab-panel-media" onclick="switchPanelTab('media')">
+            <i class="fa-solid fa-compact-disc"></i> <span data-i18n="tab_media">Media</span>
+        </button>
+        <button class="view-tab-btn" id="tab-panel-system" onclick="switchPanelTab('system')">
+            <i class="fa-solid fa-desktop"></i> <span data-i18n="tab_system">System</span>
+        </button>
+        <button class="view-tab-btn" id="tab-panel-audio" onclick="switchPanelTab('audio')">
+            <i class="fa-solid fa-sliders"></i> <span data-i18n="tab_audio">Audio & DAC</span>
+        </button>
+        <button class="view-tab-btn" id="tab-panel-performance" onclick="switchPanelTab('performance')">
+            <i class="fa-solid fa-microchip"></i> <span data-i18n="tab_performance">CPU & Memory</span>
+        </button>
+        <button class="view-tab-btn" id="tab-panel-usb" onclick="switchPanelTab('usb')">
+            <i class="fa-solid fa-plug"></i> <span data-i18n="tab_usb_power">USB & Power</span>
+        </button>
+        <button class="view-tab-btn" id="tab-panel-network" onclick="switchPanelTab('network')">
+            <i class="fa-solid fa-server"></i> <span data-i18n="tab_network">Network & SSH</span>
+        </button>
+    </div>
+
+    <!-- Tweak Action Feedback Toast -->
+    <div id="tweak-feedback" style="margin-bottom: 16px; font-size: 0.85rem; color: #4ade80; display: none; text-align: center; padding: 10px 14px; background: rgba(16, 185, 129, 0.1); border: 1px solid rgba(16, 185, 129, 0.25); border-radius: 10px;"></div>
+
+    <!-- Panel Category 1: Media -->
+    <div id="panel-tab-media" class="panel-tab-content active">
+
+        <!-- CARD 1: NOW PLAYING & AUDIO PIPELINE -->
+        <div class="card now-playing">
+            <div class="card-header">
+                <div class="card-title"><i class="fa-solid fa-music"></i> <span data-i18n="card1_title">Audio Stream & Track</span></div>
+                <span class="badge" id="track-status-badge" data-i18n="waiting_data">Menunggu...</span>
+            </div>
+            
+            <div class="track-hero">
+                <div class="track-art" id="track-art-box"><i class="fa-solid fa-headphones"></i></div>
+                <div class="track-info">
+                    <div class="marquee-box" id="box-track-title">
+                        <span class="track-title" id="track-title" data-i18n="waiting_audio">Menunggu informasi audio...</span>
+                    </div>
+                    <div class="marquee-box" id="box-track-artist">
+                        <span class="track-artist" id="track-artist" data-i18n="waiting_player">Menunggu pemutar musik...</span>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Media Control Buttons -->
+            <div class="media-controls">
+                <button class="btn-media" onclick="sendMediaAction('prev')" title="Previous Track"><i class="fa-solid fa-backward-step"></i></button>
+                <button class="btn-media btn-play" id="btn-media-play" onclick="sendMediaAction('play-pause')" title="Play / Pause"><i class="fa-solid fa-play" id="icon-media-play"></i></button>
+                <button class="btn-media" onclick="sendMediaAction('next')" title="Next Track"><i class="fa-solid fa-forward-step"></i></button>
+            </div>
+
+            <!-- Pipeline Flow Diagram -->
+            <div class="pipeline-flow">
+                <div class="pipe-node">
+                    <div class="pipe-label">SOURCE</div>
+                    <div class="pipe-val" id="pipe-source">...</div>
+                </div>
+                <div class="pipe-arrow"><i class="fa-solid fa-arrow-right"></i></div>
+                <div class="pipe-node">
+                    <div class="pipe-label">AUDIO ENGINE</div>
+                    <div class="pipe-val val-cyan" id="pipe-dsp">...</div>
+                </div>
+                <div class="pipe-arrow"><i class="fa-solid fa-arrow-right"></i></div>
+                <div class="pipe-node">
+                    <div class="pipe-label">OUTPUT DAC</div>
+                    <div class="pipe-val val-green" id="pipe-out">...</div>
+                </div>
+            </div>
+
+            <div class="stat-row">
+                <span class="stat-label" data-i18n="stat_audio_format">Audio Format</span>
+                <span class="stat-val" id="track-bit-depth" data-i18n="waiting_data">Menunggu...</span>
+            </div>
+            <div class="stat-row" id="row-track-bitrate" style="display: none;">
+                <span class="stat-label" data-i18n="stat_bitrate">Native Bitrate</span>
+                <span class="stat-val" id="track-bitrate">-</span>
+            </div>
+            <div class="stat-row">
+                <span class="stat-label" data-i18n="stat_sample_rate">Sample Rate</span>
+                <span class="stat-val" id="track-sample-rate" data-i18n="waiting_data">Menunggu...</span>
+            </div>
+            <div class="stat-row">
+                <span class="stat-label" data-i18n="stat_active_player">Audio Player Client</span>
+                <span class="stat-val" id="track-app" data-i18n="waiting_data">Menunggu...</span>
+            </div>
+            <div class="stat-row">
+                <span class="stat-label" data-i18n="stat_stream_status">Stream State</span>
+                <span class="stat-val" id="track-state" data-i18n="waiting_data">Menunggu...</span>
+            </div>
+        </div>
+    </div> <!-- /#panel-tab-media -->
+
+    <!-- Panel Category 2: System -->
+    <div id="panel-tab-system" class="panel-tab-content">
+
+        <!-- CARD 6: SYSTEM & DISPLAY -->
+        <div class="card">
+            <div class="card-header">
+                <div class="card-title"><i class="fa-solid fa-desktop"></i> <span data-i18n="card6_title">System & Display</span></div>
+            </div>
+            <div class="stat-row">
+                <span class="stat-label" data-i18n="stat_device">Device Model</span>
+                <span class="stat-val" id="stat-device">...</span>
+            </div>
+            <div class="stat-row">
+                <span class="stat-label" data-i18n="stat_kernel">Kernel Release</span>
+                <span class="stat-val" id="stat-kernel">...</span>
+            </div>
+            <div class="stat-row">
+                <span class="stat-label" data-i18n="stat_device_ip">IP Address (Wi-Fi)</span>
+                <span class="stat-val" id="stat-ip-port">...</span>
+            </div>
+            <div class="stat-row">
+                <span class="stat-label" data-i18n="stat_uptime">System Uptime</span>
+                <span class="stat-val" id="stat-uptime">...</span>
+            </div>
+
+            <!-- Display & System Controls -->
+            <div style="margin-top: 14px; padding-top: 12px; border-top: 1px solid rgba(255, 255, 255, 0.08); display: flex; flex-direction: column; gap: 10px;">
+                <!-- Orientation -->
+                <div class="setting-item">
+                    <div class="stat-label" style="font-weight: 600; margin-bottom: 6px;">
+                        <i class="fa-solid fa-rotate"></i> <span data-i18n="setting_orientation">Display Orientation</span>
+                    </div>
+                    <div class="btn-group" style="margin-top: 0;">
+                        <button class="btn btn-tweak" id="tw-rot-1" onclick="applyTweak('rotation', 1)"><i class="fa-solid fa-mobile-screen fa-rotate-90"></i> <span data-i18n="btn_landscape">Landscape (1)</span></button>
+                        <button class="btn btn-tweak" id="tw-rot-0" onclick="applyTweak('rotation', 0)"><i class="fa-solid fa-mobile-screen"></i> <span data-i18n="btn_portrait">Portrait (0)</span></button>
+                        <button class="btn btn-tweak" id="tw-rot-3" onclick="applyTweak('rotation', 3)"><i class="fa-solid fa-mobile-screen fa-rotate-270"></i> <span data-i18n="btn_reverse_land">Reverse (3)</span></button>
+                    </div>
+                </div>
+
+                <!-- Resolution & Density -->
+                <div class="setting-item">
+                    <div class="stat-label" style="font-weight: 600; margin-bottom: 6px;">
+                        <i class="fa-solid fa-maximize"></i> <span data-i18n="setting_res_density">Resolution & Density</span>
+                    </div>
+                    <div class="btn-group" style="margin-top: 0;">
+                        <button class="btn btn-tweak" id="tw-res-custom" onclick="applyTweak('resolution', '720x1460')">720x1460</button>
+                        <button class="btn btn-tweak" id="tw-den-custom" onclick="applyTweak('density', '256')">256 DPI</button>
+                        <button class="btn btn-tweak" id="tw-res-reset" onclick="applyTweak('resolution', 'reset'); applyTweak('density', 'reset');"><i class="fa-solid fa-arrow-rotate-left"></i> <span data-i18n="btn_stock_display">Stock</span></button>
+                    </div>
+                </div>
+
+                <!-- Screen Always-On -->
+                <div class="setting-item">
+                    <div class="stat-label" style="font-weight: 600; margin-bottom: 6px;">
+                        <i class="fa-solid fa-sun"></i> <span data-i18n="setting_stayon">Screen Always-On (Stay Awake)</span>
+                    </div>
+                    <div class="btn-group" style="margin-top: 0;">
+                        <button class="btn btn-tweak" id="tw-stay-always" onclick="applyTweak('stayon', 'always')"><i class="fa-solid fa-bolt"></i> <span data-i18n="btn_always_on">Always On (24/7)</span></button>
+                        <button class="btn btn-tweak" id="tw-stay-normal" onclick="applyTweak('stayon', 'normal')"><i class="fa-solid fa-clock"></i> <span data-i18n="btn_std_timeout">Normal (1m)</span></button>
+                        <button class="btn btn-tweak" id="tw-stay-auto" onclick="applyTweak('stayon', 'auto')"><i class="fa-solid fa-wand-magic-sparkles"></i> <span data-i18n="btn_stayon_auto">Auto</span></button>
+                    </div>
+                </div>
+
+                <!-- Lockscreen Security -->
+                <div class="setting-item">
+                    <div class="stat-label" style="font-weight: 600; margin-bottom: 6px;">
+                        <i class="fa-solid fa-lock-open"></i> <span data-i18n="setting_lockscreen">Lockscreen Security</span>
+                    </div>
+                    <div class="btn-group" style="margin-top: 0;">
+                        <button class="btn btn-tweak" id="tw-lock-1" onclick="applyTweak('lockscreen', 'disabled')"><i class="fa-solid fa-unlock"></i> <span data-i18n="btn_lock_disabled">Direct Boot (No Lock)</span></button>
+                        <button class="btn btn-tweak" id="tw-lock-0" onclick="applyTweak('lockscreen', 'enabled')"><i class="fa-solid fa-lock"></i> <span data-i18n="btn_lock_enabled">Enabled</span></button>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+    </div> <!-- /#panel-tab-system -->
+
+    <!-- Panel Category 2: Audio -->
+    <div id="panel-tab-audio" class="panel-tab-content">
+
+        <!-- CARD 2: HARDWARE AUDIO DAC -->
+        <div class="card" style="border-top: 3px solid var(--accent-green);">
+            <div class="card-header">
+                <div class="card-title"><i class="fa-solid fa-sliders"></i> <span data-i18n="card2_title">Hardware Audio DAC</span></div>
+                <span class="badge" id="dac-status-badge" data-i18n="waiting_data">Menunggu...</span>
+            </div>
+            
+            <div class="stat-row">
+                <span class="stat-label" data-i18n="stat_dac_name">DAC Hardware Device</span>
+                <span class="stat-val" id="stat-dac-name" data-i18n="waiting_dac">Menunggu DAC...</span>
+            </div>
+            <div class="stat-row">
+                <span class="stat-label"><i class="fa-solid fa-route"></i> <span data-i18n="stat_audio_output">Audio Output Routing</span></span>
+                <select class="custom-select" id="select-audio-output" onchange="applyAudioOutput(this.value)">
+                    <option value="auto">Auto (USB DAC Prioritas)</option>
+                    <option value="internal_speaker">Speaker Internal (Qualcomm SoC)</option>
+                    <option value="internal_headset">Headset 3.5mm (Qualcomm SoC)</option>
+                </select>
+            </div>
+            <div class="stat-row" style="background: rgba(56, 189, 248, 0.08); padding: 6px 8px; border-radius: 8px;">
+                <span class="stat-label" style="color: #fff; font-weight: 600;" data-i18n="stat_dac_hw_cap">Maksimal Hardware DAC</span>
+                <span class="stat-val" id="stat-dac-hw-cap" style="color: var(--accent-cyan); font-weight: 700;" data-i18n="waiting_data">Menunggu...</span>
+            </div>
+            <div class="stat-row">
+                <span class="stat-label" data-i18n="stat_dac_rates">Rentang Frekuensi HW</span>
+                <span class="stat-val" id="stat-dac-rates" data-i18n="waiting_data">Menunggu...</span>
+            </div>
+            <div class="stat-row" style="background: rgba(16, 185, 129, 0.08); padding: 6px 8px; border-radius: 8px;">
+                <span class="stat-label" style="color: #fff; font-weight: 600;" data-i18n="stat_bit_depth">DAC Bit-Depth</span>
+                <span class="stat-val" id="stat-dac-bits" style="font-size: 1.05rem; font-weight: 800;" data-i18n="waiting_data">Menunggu...</span>
+            </div>
+            <div class="stat-row">
+                <span class="stat-label" data-i18n="stat_sampling_rate">Sampling Frequency</span>
+                <span class="stat-val" id="stat-dac-freq" data-i18n="waiting_data">Menunggu...</span>
+            </div>
+            <div class="stat-row">
+                <span class="stat-label" data-i18n="stat_alsa_format">ALSA Stream Format</span>
+                <span class="stat-val" id="stat-dac-format" data-i18n="waiting_data">Menunggu...</span>
+            </div>
+            <div class="stat-row">
+                <span class="stat-label" data-i18n="stat_alsa_card">ALSA Interface</span>
+                <span class="stat-val" id="stat-dac-card" data-i18n="waiting_data">Menunggu...</span>
+            </div>
+            <div class="stat-row">
+                <span class="stat-label" data-i18n="stat_buffer_size">Buffer / Period Size</span>
+                <span class="stat-val" id="stat-dac-buffer" data-i18n="waiting_data">Menunggu...</span>
+            </div>
+            <div class="stat-row">
+                <span class="stat-label" data-i18n="stat_resampler_mode">Resampler Mode</span>
+                <span class="stat-val" id="stat-resampler-mode" data-i18n="waiting_data">Menunggu...</span>
+            </div>
+
+            <!-- Notification & Media Separation Control -->
+            <div style="margin-top: 10px; margin-bottom: 8px; padding: 10px; background: rgba(255, 255, 255, 0.02); border-radius: 8px; border: 1px solid rgba(255, 255, 255, 0.06);">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
+                    <span class="stat-label" style="font-weight: 600;"><i class="fa-solid fa-bell"></i> <span data-i18n="setting_notif_split">Notification Separation</span></span>
+                    <span class="badge" id="badge-notif-split">AUTO</span>
+                </div>
+                <div style="font-size: 0.72rem; color: var(--text-dim); margin-bottom: 8px;" data-i18n="desc_notif_split">Notifikasi/dering/alarm di speaker internal, media di DAC eksternal.</div>
+                <div class="btn-group" id="group-notif-split" style="margin-top: 0;">
+                    <button class="btn btn-tweak" id="tw-notif-auto" onclick="applyNotifSplit('auto')">Auto</button>
+                    <button class="btn btn-tweak" id="tw-notif-on" onclick="applyNotifSplit('on')">On</button>
+                    <button class="btn btn-tweak" id="tw-notif-off" onclick="applyNotifSplit('off')">Off</button>
+                </div>
+            </div>
+
+            <!-- Per-Device Configuration Section (Target, Volume & Quality) -->
+            <div style="margin-top: 10px; margin-bottom: 8px; padding: 12px; background: rgba(56, 189, 248, 0.04); border-radius: 8px; border: 1px solid rgba(56, 189, 248, 0.15); box-sizing: border-box; max-width: 100%; overflow: hidden;">
+                <!-- Target Device Selector (Full Width, Never Overflows) -->
+                <div style="margin-bottom: 10px;">
+                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
+                        <span class="stat-label" style="font-weight: 600; color: var(--accent-cyan); display: flex; align-items: center; gap: 6px;">
+                            <i class="fa-solid fa-headphones"></i> <span data-i18n="label_target_device">Target Perangkat:</span>
+                        </span>
+                    </div>
+                    <select class="custom-select" id="select-config-device" onchange="onConfigDeviceChange(this.value)" style="width: 100%; box-sizing: border-box; font-weight: 600;">
+                        <option value="internal_speaker">Speaker Internal (Qualcomm SoC)</option>
+                        <option value="internal_headset">Headset 3.5mm (Qualcomm SoC)</option>
+                    </select>
+                </div>
+
+                <!-- Per-Device Volume Slider (0 - 25) -->
+                <div class="slider-container" style="margin-top: 4px; margin-bottom: 10px; background: rgba(0,0,0,0.2); padding: 8px 10px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.05); box-sizing: border-box; max-width: 100%;">
+                    <div class="slider-header" style="margin-bottom: 4px;">
+                        <span id="vol-title" style="font-size: 0.76rem; font-weight: 600; color: var(--text-main);"><i class="fa-solid fa-volume-high"></i> Hardware Volume</span>
+                        <span id="vol-label" style="font-weight: 700; color: var(--accent-cyan); font-size: 0.82rem;">-- / 25</span>
+                    </div>
+                    <input type="range" min="0" max="25" value="25" id="vol-slider" oninput="handleDeviceVolumeInput(this.value)" onchange="handleDeviceVolumeChange(this.value)" style="width: 100%; box-sizing: border-box;">
+                </div>
+
+                <!-- Per-Device Audio Quality & Resampler Mode -->
+                <div>
+                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+                        <span style="font-size: 0.75rem; font-weight: 600; color: var(--text-dim);"><i class="fa-solid fa-wave-square"></i> <span data-i18n="setting_resampler_mode">Kualitas & Mode Resampler:</span></span>
+                    </div>
+                    <div style="display: flex; flex-direction: column; gap: 6px;">
+                        <button class="btn btn-tweak" id="tw-resampler-highest" onclick="applyDeviceResamplerMode('fixed')" style="width: 100%; box-sizing: border-box;"><i class="fa-solid fa-sliders"></i> <span data-i18n="btn_resampler_fixed">Fixed Quality</span></button>
+                        <div style="background: rgba(255,255,255,0.03); padding: 6px 8px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.07); box-sizing: border-box; max-width: 100%;">
+                            <span style="font-size: 0.74rem; color: var(--text-dim); display: block; margin-bottom: 4px;"><i class="fa-solid fa-gauge-high"></i> <span data-i18n="label_fixed_rate">Kualitas Fixed:</span></span>
+                            <select class="custom-select" id="select-fixed-rate" onchange="applyDeviceFixedQuality(this.value)" style="width: 100%; box-sizing: border-box;">
+                                <option value="44100_16">44.1 kHz / 16-bit</option>
+                                <option value="44100_24">44.1 kHz / 24-bit</option>
+                                <option value="48000_16">48.0 kHz / 16-bit</option>
+                                <option value="48000_24">48.0 kHz / 24-bit</option>
+                                <option value="88200_24">88.2 kHz / 24-bit</option>
+                                <option value="96000_24">96.0 kHz / 24-bit</option>
+                                <option value="176400_24">176.4 kHz / 24-bit</option>
+                                <option value="192000_24">192.0 kHz / 24-bit</option>
+                                <option value="352800_32">352.8 kHz / 32-bit</option>
+                                <option value="384000_32">384.0 kHz / 32-bit</option>
+                            </select>
+                        </div>
+                        <button class="btn btn-tweak" id="tw-resampler-match" onclick="applyDeviceResamplerMode('match_source')" style="width: 100%; box-sizing: border-box;"><i class="fa-solid fa-compact-disc"></i> <span data-i18n="btn_resampler_match">Match Source (Bit-Perfect)</span></button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Audio Hardware DSP & Analog Gain Controls -->
+            <div style="margin-top: 14px; padding-top: 12px; border-top: 1px solid rgba(255, 255, 255, 0.08);">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+                    <span class="stat-label" style="font-weight: 600;"><i class="fa-solid fa-sliders"></i> <span data-i18n="stat_digital_gain">Hardware Gain Presets</span></span>
+                </div>
+                <!-- Gain Presets (Stock, Boost, Loud, Max) -->
+                <div class="btn-group" style="margin-top: 4px; margin-bottom: 12px;">
+                    <button class="btn btn-tweak" id="tw-gain-84" onclick="applyGainPreset('preset_stock')"><i class="fa-solid fa-volume-low"></i> <span data-i18n="btn_gain_stock">Stock (0 dB)</span></button>
+                    <button class="btn btn-tweak" id="tw-gain-90" onclick="applyGainPreset('preset_boost')"><i class="fa-solid fa-volume-high"></i> <span data-i18n="btn_gain_boost">+3 dB</span></button>
+                    <button class="btn btn-tweak" id="tw-gain-96" onclick="applyGainPreset('preset_loud')"><i class="fa-solid fa-bolt"></i> <span data-i18n="btn_gain_loud">+6 dB</span></button>
+                    <button class="btn btn-tweak" id="tw-gain-104" onclick="applyGainPreset('preset_max')"><i class="fa-solid fa-fire"></i> <span data-i18n="btn_gain_max">+10 dB</span></button>
+                </div>
+
+                <!-- 1. Digital Gain Slider (64 - 114) -->
+                <div class="slider-container" style="margin-bottom: 10px; background: rgba(0,0,0,0.18); padding: 8px 10px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.05);">
+                    <div class="slider-header" style="margin-bottom: 4px;">
+                        <span style="font-size: 0.75rem; font-weight: 600; color: var(--text-main);">Digital Gain (DSP Mixer)</span>
+                        <span id="gain-digital-label" style="font-weight: 700; color: #4ade80; font-size: 0.82rem;">0 dB (84)</span>
+                    </div>
+                    <input type="range" min="64" max="114" value="84" id="gain-slider" oninput="handleGainInput(this.value)" onchange="handleGainChange(this.value)" style="width: 100%; box-sizing: border-box;">
+                    <div style="display: flex; justify-content: space-between; font-size: 0.7rem; color: var(--text-dim); margin-top: 2px;">
+                        <span>-10 dB (64)</span>
+                        <span>Unity 0 dB (84)</span>
+                        <span>+6 dB (96)</span>
+                        <span>+15 dB (114)</span>
+                    </div>
+                </div>
+
+                <!-- 2. Analog Headphone Gain Slider (HPHL Volume: 0 - 24) -->
+                <div class="slider-container" style="margin-bottom: 10px; background: rgba(0,0,0,0.18); padding: 8px 10px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.05);">
+                    <div class="slider-header" style="margin-bottom: 4px;">
+                        <span style="font-size: 0.75rem; font-weight: 600; color: var(--text-main);">Analog Gain (HPHL / Line Output)</span>
+                        <span id="gain-analog-label" style="font-weight: 700; color: var(--accent-cyan); font-size: 0.82rem;">20 / 24</span>
+                    </div>
+                    <input type="range" min="0" max="24" value="20" id="gain-analog-slider" oninput="handleAnalogGainInput(this.value)" onchange="handleAnalogGainChange(this.value)" style="width: 100%; box-sizing: border-box;">
+                    <div style="display: flex; justify-content: space-between; font-size: 0.7rem; color: var(--text-dim); margin-top: 2px;">
+                        <span>Mute (0)</span>
+                        <span>Low (10)</span>
+                        <span>Stock (20)</span>
+                        <span>Max (24)</span>
+                    </div>
+                </div>
+
+                <!-- 3. Ear PA Gain (Hardware Power Amp Stage) -->
+                <div style="background: rgba(0,0,0,0.18); padding: 8px 10px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.05);">
+                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+                        <span style="font-size: 0.75rem; font-weight: 600; color: var(--text-main);">Ear PA Gain (Headphone Preamp)</span>
+                        <span id="gain-ear-label" style="font-weight: 700; color: #f59e0b; font-size: 0.82rem;">+6 dB</span>
+                    </div>
+                    <div class="btn-group" style="margin-top: 0; margin-bottom: 2px;">
+                        <button class="btn btn-tweak" id="tw-ear-G_0_DB" onclick="applyEarPaGain('G_0_DB')">0 dB</button>
+                        <button class="btn btn-tweak" id="tw-ear-G_6_DB" onclick="applyEarPaGain('G_6_DB')">+6 dB</button>
+                        <button class="btn btn-tweak" id="tw-ear-G_9_DB" onclick="applyEarPaGain('G_9_DB')">+9 dB</button>
+                        <button class="btn btn-tweak" id="tw-ear-G_12_DB" onclick="applyEarPaGain('G_12_DB')">+12 dB</button>
+                        <button class="btn btn-tweak" id="tw-ear-G_16_DB" onclick="applyEarPaGain('G_16_DB')">+16 dB</button>
+                    </div>
+                </div>
+            </div>
+
+            <div class="btn-group">
+                <button class="btn" onclick="restartAudio()"><i class="fa-solid fa-rotate-right"></i> <span data-i18n="btn_restart_audio">Restart Audio</span></button>
+                <button class="btn" onclick="runCmd('cat /proc/asound/card1/stream0 2>/dev/null || cat /proc/asound/card0/stream0 2>/dev/null')"><i class="fa-solid fa-wave-square"></i> <span data-i18n="btn_view_stream">View DAC Stream</span></button>
+            </div>
+        </div>
+
+        <!-- Audio Channel Routing (Stereo, Left, Right, Mono) -->
+        <div class="card" style="border-top: 3px solid var(--accent-cyan);">
+            <div class="card-header">
+                <div class="card-title"><i class="fa-solid fa-arrows-split-up-and-left"></i> <span data-i18n="audio_ch_mode_title">Mode Routing Kanal Audio (R/L)</span></div>
+                <span class="badge" id="panel-ch-badge">STEREO</span>
+            </div>
+            <div style="font-size: 0.73rem; color: var(--text-dim); margin-bottom: 10px;" data-i18n="audio_ch_mode_desc">
+                Pengaturan perutean kanal audio stereo (Stereo, Kiri, Kanan, Mono downmix). Tersimpan di NVS DSP hardware dan Android.
+            </div>
+            <div class="segmented-group" style="width: 100%; display: flex; flex-wrap: wrap; gap: 4px;">
+                <button class="segmented-btn" id="btn-panel-ch-0" onclick="setChannelMode(0)"><i class="fa-solid fa-headphones"></i> <span data-i18n="ch_stereo">STEREO (L/R)</span></button>
+                <button class="segmented-btn" id="btn-panel-ch-1" onclick="setChannelMode(1)"><i class="fa-solid fa-arrow-left"></i> <span data-i18n="ch_left">KIRI (L-CH)</span></button>
+                <button class="segmented-btn" id="btn-panel-ch-2" onclick="setChannelMode(2)"><i class="fa-solid fa-arrow-right"></i> <span data-i18n="ch_right">KANAN (R-CH)</span></button>
+                <button class="segmented-btn" id="btn-panel-ch-3" onclick="setChannelMode(3)"><i class="fa-solid fa-code-merge"></i> <span data-i18n="ch_mono">MONO (L+R)</span></button>
+            </div>
+        </div>
+
+        <!-- CARD: AUDIO CALIBRATION & SIGNAL GENERATOR (audio-test) -->
+        <div class="card" style="border-top: 3px solid #06b6d4;">
+            <div class="card-header">
+                <div class="card-title"><i class="fa-solid fa-wave-square"></i> <span>Audio Signal & Calibration</span></div>
+                <span class="badge" id="badge-audio-test">IDLE</span>
+            </div>
+            <div style="font-size: 0.73rem; color: var(--text-dim); margin-bottom: 8px;">
+                Generator nada uji presisi 24-bit 44.1kHz untuk kalibrasi respon frekuensi, pengujian jalur DAC, dan verifikasi amplifier.
+            </div>
+            <div class="stat-row">
+                <span class="stat-label"><i class="fa-solid fa-volume-high"></i> Output Signal Level</span>
+                <span class="stat-val" style="color: var(--accent-cyan); font-weight: 700;">24-bit PCM • Zero Jitter</span>
+            </div>
+            <div class="btn-group" style="margin-top: 8px; margin-bottom: 6px;">
+                <button class="btn btn-tweak" onclick="runAudioTest(1000, 5)"><i class="fa-solid fa-play"></i> 1000 Hz (5s)</button>
+                <button class="btn btn-tweak" onclick="runAudioTest(440, 3)"><i class="fa-solid fa-play"></i> 440 Hz (3s)</button>
+                <button class="btn btn-tweak" onclick="runAudioTest('sweep', 10)"><i class="fa-solid fa-chart-line"></i> Sweep 20Hz-20k (10s)</button>
+            </div>
+            <div class="btn-group" style="margin-top: 0;">
+                <button class="btn btn-danger" onclick="runAudioTest('stop')" style="width: 100%;"><i class="fa-solid fa-stop"></i> Stop Audio Test</button>
+            </div>
+        </div>
+
+    </div> <!-- /#panel-tab-audio -->
+
+    <!-- Panel Category 3: Performance -->
+    <div id="panel-tab-performance" class="panel-tab-content">
+
+        <!-- CARD 3: CPU PERFORMANCE & THERMAL -->
+        <div class="card">
+            <div class="card-header">
+                <div class="card-title"><i class="fa-solid fa-microchip"></i> <span data-i18n="card3_title">CPU & Thermal Status</span></div>
+                <span class="badge" id="badge-cpu-status" data-i18n="waiting_data">Menunggu...</span>
+            </div>
+            <div class="stat-row">
+                <span class="stat-label" data-i18n="stat_cpu_little">CPU 0-3 (Little Cluster)</span>
+                <span class="stat-val" id="stat-cpu-little">...</span>
+            </div>
+            <div class="stat-row">
+                <span class="stat-label" data-i18n="stat_cpu_big">CPU 4-7 (Big Cluster)</span>
+                <span class="stat-val" id="stat-cpu-big">...</span>
+            </div>
+            <div class="stat-row">
+                <span class="stat-label" data-i18n="stat_cpu_temp">SoC Temperature</span>
+                <span class="stat-val" id="stat-cpu-temp">...</span>
+            </div>
+            <div class="stat-row">
+                <span class="stat-label" data-i18n="stat_thread_affinity">Thread Affinity</span>
+                <span class="stat-val val-purple" data-i18n="stat_thread_affinity_val">Pinned to Big Cores (f0)</span>
+            </div>
+            <div class="stat-row">
+                <span class="stat-label" data-i18n="stat_thermal_guard">Thermal Guard</span>
+                <span class="stat-val val-green" data-i18n="stat_thermal_guard_val">Active & Safe (Normal Clock)</span>
+            </div>
+            <div class="stat-row">
+                <span class="stat-label" data-i18n="stat_speaker_engine">Internal Speaker DSP</span>
+                <span class="stat-val val-green">384 kHz • 32-bit (DRC Off)</span>
+            </div>
+
+            <!-- CPU Performance Profile Control -->
+            <div style="margin-top: 14px; padding-top: 12px; border-top: 1px solid rgba(255, 255, 255, 0.08);">
+                <div class="stat-label" style="font-weight: 600; margin-bottom: 6px;">
+                    <i class="fa-solid fa-gauge-high"></i> <span data-i18n="setting_cpu_governor">CPU Performance Profile</span>
+                </div>
+                <div class="btn-group" style="margin-top: 0;">
+                    <button class="btn btn-tweak" id="tw-cpu-balanced" onclick="applyTweak('cpu_profile', 'balanced')"><i class="fa-solid fa-scale-balanced"></i> <span data-i18n="btn_cpu_balanced">Balanced</span></button>
+                    <button class="btn btn-tweak" id="tw-cpu-perf" onclick="applyTweak('cpu_profile', 'perf')"><i class="fa-solid fa-bolt"></i> <span data-i18n="btn_cpu_perf">Max Perf</span></button>
+                    <button class="btn btn-tweak" id="tw-cpu-powersave" onclick="applyTweak('cpu_profile', 'powersave')"><i class="fa-solid fa-leaf"></i> <span>Powersave</span></button>
+                </div>
+            </div>
+        </div>
+
+        <!-- CARD 7: MEMORY & SWAP MANAGEMENT -->
+        <div class="card">
+            <div class="card-header">
+                <div class="card-title">
+                    <i class="fa-solid fa-memory"></i>
+                    <span data-i18n="card7_title">Memory & SWAP Expansion</span>
+                </div>
+                <span class="badge" id="badge-swap-usage" style="background: rgba(56, 189, 248, 0.15); color: #38bdf8;">
+                    <i class="fa-solid fa-chart-pie"></i> <span id="stat-swap-text" data-i18n="waiting_swap">Menunggu status SWAP...</span>
+                </span>
+            </div>
+            
+            <p style="font-size: 0.8rem; color: var(--text-dim); margin-bottom: 12px;" data-i18n="desc_swap_info">
+                Swapfile on internal storage combined with zRAM keeps music players & navigation cached safely without audio hiccups.
+            </p>
+
+            <div class="setting-item">
+                <div class="stat-label" style="font-weight: 600; margin-bottom: 6px;">
+                    <i class="fa-solid fa-hard-drive"></i> <span data-i18n="setting_swap_title">Virtual RAM Size</span>
+                </div>
+                <div class="btn-group" style="margin-top: 0;">
+                    <button class="btn btn-tweak" id="tw-swap-0" onclick="applySwapTweak(0)"><i class="fa-solid fa-ban"></i> <span data-i18n="btn_swap_off">Off (0 MB)</span></button>
+                    <button class="btn btn-tweak" id="tw-swap-2048" onclick="applySwapTweak(2048)"><i class="fa-solid fa-sd-card"></i> 2 GB</button>
+                    <button class="btn btn-tweak" id="tw-swap-3072" onclick="applySwapTweak(3072)"><i class="fa-solid fa-star" style="color: #fbbf24;"></i> <span data-i18n="btn_swap_3gb">3 GB (Recommended)</span></button>
+                    <button class="btn btn-tweak" id="tw-swap-4096" onclick="applySwapTweak(4096)"><i class="fa-solid fa-server"></i> 4 GB</button>
+                </div>
+            </div>
+        </div>
+
+    </div> <!-- /#panel-tab-performance -->
+
+    <!-- Panel Category 4: USB & Power -->
+    <div id="panel-tab-usb" class="panel-tab-content">
+
+        <!-- CARD 4: USB & POWER ARCHITECTURE -->
+        <div class="card">
+            <div class="card-header">
+                <div class="card-title"><i class="fa-solid fa-plug"></i> <span data-i18n="card4_title">USB & Power Architecture</span></div>
+                <span class="badge" id="otg-mode-label">...</span>
+            </div>
+            <div class="stat-row">
+                <span class="stat-label" data-i18n="stat_ctrl_mode">USB Controller Mode</span>
+                <span class="stat-val" id="stat-ssusb-mode">...</span>
+            </div>
+            <div class="stat-row">
+                <span class="stat-label" data-i18n="stat_vbus_volt">VBUS Output Voltage</span>
+                <span class="stat-val" id="stat-vbus">...</span>
+            </div>
+            <div class="stat-row">
+                <span class="stat-label" data-i18n="stat_otg_cable">OTG Cable Connection</span>
+                <span class="stat-val" id="stat-otg-online">...</span>
+            </div>
+            <div class="stat-row">
+                <span class="stat-label" data-i18n="stat_battery_status">Battery Power Source</span>
+                <span class="stat-val" id="stat-battery">...</span>
+            </div>
+            <div class="stat-row">
+                <span class="stat-label" data-i18n="stat_udc_state">UDC Gadget State</span>
+                <span class="stat-val" id="stat-udc">...</span>
+            </div>
+
+            <div class="btn-group">
+                <button class="btn btn-mode" id="btn-mode-host" onclick="setUsbMode('host')"><i class="fa-solid fa-server"></i> <span data-i18n="btn_host">Host</span></button>
+                <button class="btn btn-mode" id="btn-mode-device" onclick="setUsbMode('device')"><i class="fa-solid fa-mobile-screen"></i> <span data-i18n="btn_gadget">Gadget</span></button>
+                <button class="btn btn-mode" id="btn-mode-auto" onclick="setUsbMode('auto')"><i class="fa-solid fa-wand-magic-sparkles"></i> <span data-i18n="btn_auto">Auto</span></button>
+            </div>
+
+            <!-- 24/7 Battery Bypass Control -->
+            <div style="margin-top: 14px; padding-top: 12px; border-top: 1px solid rgba(255, 255, 255, 0.08);">
+                <div class="stat-label" style="font-weight: 600; margin-bottom: 6px;">
+                    <i class="fa-solid fa-car-battery"></i> <span data-i18n="setting_battery_bypass">24/7 Battery Bypass</span>
+                </div>
+                <div class="btn-group" style="margin-top: 0;">
+                    <button class="btn btn-tweak" id="tw-bypass-1" onclick="applyTweak('bypass', 'true')"><i class="fa-solid fa-plug-circle-bolt"></i> <span data-i18n="btn_bypass_on">Bypass 100%</span></button>
+                    <button class="btn btn-tweak" id="tw-bypass-0" onclick="applyTweak('bypass', 'false')"><i class="fa-solid fa-battery-half"></i> <span data-i18n="btn_bypass_off">Standard</span></button>
+                </div>
+            </div>
+
+            <!-- USB Autosuspend Policy Control -->
+            <div style="margin-top: 14px; padding-top: 12px; border-top: 1px solid rgba(255, 255, 255, 0.08);">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
+                    <div class="stat-label" style="font-weight: 600;">
+                        <i class="fa-solid fa-bolt"></i> <span>USB Autosuspend (Anti-Dropout)</span>
+                    </div>
+                    <span class="badge" id="badge-usb-autosuspend">DISABLED</span>
+                </div>
+                <div style="font-size: 0.72rem; color: var(--text-dim); margin-bottom: 8px;">Nonaktifkan sleep pada port USB agar stream USB DAC bebas dari gangguan dropout.</div>
+                <div class="btn-group" style="margin-top: 0;">
+                    <button class="btn btn-tweak" id="tw-autosuspend-off" onclick="applyTweak('usb_autosuspend', 'disabled')"><i class="fa-solid fa-shield-halved"></i> <span>Disabled (Zero Dropout)</span></button>
+                    <button class="btn btn-tweak" id="tw-autosuspend-on" onclick="applyTweak('usb_autosuspend', 'auto')"><i class="fa-solid fa-clock"></i> <span>Standard Auto</span></button>
+                </div>
+            </div>
+        </div>
+
+        <!-- CARD 5: CONNECTED USB DEVICES -->
+        <div class="card">
+            <div class="card-header">
+                <div class="card-title"><i class="fa-solid fa-circle-nodes"></i> <span data-i18n="card5_title">Connected USB Devices</span></div>
+                <span class="badge" id="usb-count">...</span>
+            </div>
+            <div id="usb-device-container" style="max-height: 220px; overflow-y: auto;">
+                <div class="usb-device-card" data-i18n="usb_loading">Memuat daftar perangkat USB...</div>
+            </div>
+            <div class="btn-group">
+                <button class="btn" onclick="runCmd('amp-status')"><i class="fa-solid fa-file-waveform"></i> <span data-i18n="btn_amp_status">Amp Summary</span></button>
+                <button class="btn" onclick="runCmd('lsusb')"><i class="fa-solid fa-list"></i> <span data-i18n="btn_lsusb_raw">lsusb Raw</span></button>
+            </div>
+        </div>
+
+        <!-- CARD 9: SERIAL TELEMETRY BRIDGE -->
+        <div class="card" style="border-top: 3px solid #f59e0b; grid-column: 1 / -1;">
+            <div class="card-header">
+                <div class="card-title"><i class="fa-solid fa-network-wired"></i> <span>Serial Telemetry Bridge</span></div>
+                <span class="badge" id="badge-serial-bridge">STOPPED</span>
+            </div>
+            <div style="font-size: 0.73rem; color: var(--text-dim); margin-bottom: 8px;">
+                Mencegah bentrokan port serial antara cmd.py host dan panel telemetri via TCP Socket (Port 7777) & PTY (/dev/pts/*).
+            </div>
+            <div class="stat-row">
+                <span class="stat-label"><i class="fa-solid fa-server"></i> Bridge Daemon Status</span>
+                <span class="stat-val" id="stat-bridge-status">Nonaktif</span>
+            </div>
+            <div class="stat-row" style="flex-wrap: wrap; gap: 8px;">
+                <span class="stat-label"><i class="fa-solid fa-microchip"></i> Hardware Serial Node</span>
+                <select class="custom-select" id="select-bridge-port" onchange="setSerialBridgePort(this.value)" style="flex: 1; min-width: 240px; max-width: 100%; font-weight: 600;">
+                    <option value="/dev/ttyUSB0">/dev/ttyUSB0 - CP2102 USB to UART Bridge Controller</option>
+                </select>
+                <span class="stat-val" id="stat-bridge-hw-port" style="display: none;">/dev/ttyUSB0</span>
+            </div>
+            <div class="stat-row" style="flex-wrap: wrap; gap: 8px;">
+                <span class="stat-label"><i class="fa-solid fa-gauge-high"></i> Baud Rate Serial</span>
+                <select class="custom-select" id="select-bridge-baud" onchange="setSerialBridgeBaud(this.value)" style="max-width: 280px; font-weight: 600;">
+                    <option value="921600" selected>921600 bps (Runtime ESP32 Amplifier)</option>
+                    <option value="115200">115200 bps (ESP32 Bootloader)</option>
+                    <option value="460800">460800 bps</option>
+                    <option value="230400">230400 bps</option>
+                </select>
+            </div>
+            <div class="stat-row">
+                <span class="stat-label"><i class="fa-solid fa-arrows-split-up-and-left"></i> Baud Rate & Mode</span>
+                <span class="stat-val" id="stat-bridge-mode">921600 bps • TCP + PTY</span>
+            </div>
+            <div class="stat-row">
+                <span class="stat-label"><i class="fa-solid fa-users"></i> TCP Bridge Port / Clients</span>
+                <span class="stat-val" id="stat-bridge-clients">Port 7777 (0 client)</span>
+            </div>
+            <div class="btn-group" style="margin-top: 10px;">
+                <button class="btn btn-tweak" id="btn-bridge-start" onclick="controlSerialBridge('start')"><i class="fa-solid fa-play"></i> Start</button>
+                <button class="btn btn-tweak" id="btn-bridge-stop" onclick="controlSerialBridge('stop')"><i class="fa-solid fa-stop"></i> Stop</button>
+                <button class="btn btn-tweak" id="btn-bridge-restart" onclick="controlSerialBridge('restart')"><i class="fa-solid fa-rotate"></i> Restart</button>
+            </div>
+        </div>
+
+    </div> <!-- /#panel-tab-usb -->
+
+    <!-- Panel Category 5: Network & SSH -->
+    <div id="panel-tab-network" class="panel-tab-content">
+
+        <!-- CARD 8: OPENSSH SERVER & REMOTE ACCESS (Spanning Full Width) -->
+        <div class="card" id="card-ssh" style="grid-column: 1 / -1;">
+            <div class="card-header">
+                <div class="card-title">
+                    <i class="fa-solid fa-server"></i>
+                    <span data-i18n="card8_title">OpenSSH Server & Remote Access</span>
+                </div>
+                <div style="display: flex; gap: 8px; align-items: center;">
+                    <span class="badge" id="badge-ssh-status"><i class="fa-solid fa-circle-notch fa-spin"></i> Checking...</span>
+                    <span class="badge" style="background: rgba(255, 255, 255, 0.08);"><i class="fa-solid fa-shield-halved"></i> SFTP & Shell</span>
+                </div>
+            </div>
+
+            <!-- Server Status & Connect Helper Grid -->
+            <div class="setting-grid" style="grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));">
+                <!-- Status & Quick Controls -->
+                <div class="setting-item">
+                    <div class="stat-label" style="font-weight: 600; margin-bottom: 6px;">
+                        <i class="fa-solid fa-power-off"></i> <span data-i18n="ssh_service_ctrl">Service Controls</span>
+                    </div>
+                    <div class="btn-group" style="margin-top: 0;">
+                        <button class="btn btn-tweak" id="btn-ssh-start" onclick="sshAction('start')"><i class="fa-solid fa-play"></i> <span data-i18n="btn_start">Start</span></button>
+                        <button class="btn btn-tweak" id="btn-ssh-stop" onclick="sshAction('stop')"><i class="fa-solid fa-stop"></i> <span data-i18n="btn_stop">Stop</span></button>
+                        <button class="btn btn-tweak" id="btn-ssh-restart" onclick="sshAction('restart')"><i class="fa-solid fa-rotate-right"></i> <span data-i18n="btn_restart">Restart</span></button>
+                    </div>
+                </div>
+
+                <!-- Autostart on Boot -->
+                <div class="setting-item">
+                    <div class="stat-label" style="font-weight: 600; margin-bottom: 6px;">
+                        <i class="fa-solid fa-robot"></i> <span data-i18n="ssh_autostart_label">Autostart on Boot</span>
+                    </div>
+                    <div class="btn-group" style="margin-top: 0;">
+                        <button class="btn btn-tweak" id="btn-ssh-auto-1" onclick="sshSetAutostart(1)"><i class="fa-solid fa-check"></i> <span data-i18n="btn_enabled">Enabled</span></button>
+                        <button class="btn btn-tweak" id="btn-ssh-auto-0" onclick="sshSetAutostart(0)"><i class="fa-solid fa-xmark"></i> <span data-i18n="btn_disabled">Disabled</span></button>
+                    </div>
+                </div>
+
+                <!-- Port Configuration -->
+                <div class="setting-item">
+                    <div class="stat-label" style="font-weight: 600; margin-bottom: 6px;">
+                        <i class="fa-solid fa-network-wired"></i> <span data-i18n="ssh_port_label">SSH Listening Port</span>
+                    </div>
+                    <div style="display: flex; gap: 8px; align-items: center;">
+                        <input type="number" id="ssh-port-input" class="cmd-input" style="width: 100px; padding: 6px 10px; margin-bottom: 0;" value="22" min="1" max="65535">
+                        <button class="btn btn-tweak" onclick="sshSetPort()"><i class="fa-solid fa-floppy-disk"></i> <span data-i18n="btn_save_port">Apply Port</span></button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Connection Guide & One-Click Copy -->
+            <div style="margin-top: 14px; padding: 12px 14px; background: rgba(0, 0, 0, 0.25); border: 1px solid rgba(255, 255, 255, 0.06); border-radius: 12px;">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+                    <span style="font-size: 0.8rem; font-weight: 600; color: var(--accent-cyan);"><i class="fa-solid fa-terminal"></i> <span data-i18n="ssh_cmd_guide">Quick Terminal Connection (Root / Shell)</span></span>
+                    <span style="font-size: 0.72rem; color: var(--text-dim);" id="ssh-endpoint-label">Host: &lt;panel_ip&gt;:22</span>
+                </div>
+                <div style="display: flex; flex-wrap: wrap; gap: 10px;">
+                    <div style="flex: 1; min-width: 260px; display: flex; align-items: center; background: rgba(0, 0, 0, 0.4); border-radius: 8px; padding: 4px 10px; border: 1px solid rgba(255,255,255,0.05);">
+                        <code id="ssh-cmd-root" style="flex: 1; font-size: 0.78rem; color: #a5f3fc; font-family: monospace;">ssh -p 22 root@&lt;panel_ip&gt;</code>
+                        <button class="btn" style="padding: 3px 8px; font-size: 0.7rem; margin-left: 6px;" onclick="copySshCmd('root')"><i class="fa-solid fa-copy"></i> <span data-i18n="btn_copy">Copy</span></button>
+                    </div>
+                    <div style="flex: 1; min-width: 260px; display: flex; align-items: center; background: rgba(0, 0, 0, 0.4); border-radius: 8px; padding: 4px 10px; border: 1px solid rgba(255,255,255,0.05);">
+                        <code id="ssh-cmd-shell" style="flex: 1; font-size: 0.78rem; color: #a5f3fc; font-family: monospace;">ssh -p 22 shell@&lt;panel_ip&gt;</code>
+                        <button class="btn" style="padding: 3px 8px; font-size: 0.7rem; margin-left: 6px;" onclick="copySshCmd('shell')"><i class="fa-solid fa-copy"></i> <span data-i18n="btn_copy">Copy</span></button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Tabbed Sub-panels: Authorized Keys, Config Editor, Server Log -->
+            <div style="margin-top: 14px;">
+                <div style="display: flex; gap: 8px; border-bottom: 1px solid rgba(255, 255, 255, 0.08); padding-bottom: 8px; flex-wrap: wrap;">
+                    <button class="btn btn-tweak active" id="tab-btn-keys" onclick="switchSshTab('keys')"><i class="fa-solid fa-key"></i> <span data-i18n="tab_ssh_keys">Authorized Keys</span></button>
+                    <button class="btn btn-tweak" id="tab-btn-config" onclick="switchSshTab('config')"><i class="fa-solid fa-file-lines"></i> <span data-i18n="tab_ssh_config">Config (sshd_config)</span></button>
+                    <button class="btn btn-tweak" id="tab-btn-logs" onclick="switchSshTab('logs')"><i class="fa-solid fa-list-check"></i> <span data-i18n="tab_ssh_logs">Server Log</span></button>
+                    <button class="btn btn-tweak" id="tab-btn-password" onclick="switchSshTab('password')"><i class="fa-solid fa-lock"></i> <span data-i18n="tab_ssh_password">Password & Auth</span></button>
+                </div>
+
+                <!-- Sub-panel 1: Authorized Keys Manager -->
+                <div id="ssh-subpanel-keys" style="margin-top: 12px;">
+                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; flex-wrap: wrap; gap: 8px;">
+                        <div style="display: flex; gap: 6px;">
+                            <button class="btn btn-tweak active" id="btn-user-root" onclick="setKeyUser('root')"><i class="fa-solid fa-user-shield"></i> Root (uid 0)</button>
+                            <button class="btn btn-tweak" id="btn-user-shell" onclick="setKeyUser('shell')"><i class="fa-solid fa-user"></i> Shell (uid 2000)</button>
+                        </div>
+                        <button class="btn" onclick="loadSshKeys()"><i class="fa-solid fa-arrows-rotate"></i> <span data-i18n="btn_refresh_keys">Refresh Keys</span></button>
+                    </div>
+                    
+                    <div id="ssh-keys-container" style="max-height: 220px; overflow-y: auto; margin-bottom: 12px;">
+                        <!-- Dynamically populated key items -->
+                    </div>
+
+                    <!-- Add New Key Form -->
+                    <div style="background: rgba(0, 0, 0, 0.2); padding: 12px; border-radius: 10px; border: 1px solid rgba(255, 255, 255, 0.06);">
+                        <div style="font-size: 0.78rem; font-weight: 600; margin-bottom: 6px; color: var(--accent-cyan);"><i class="fa-solid fa-plus"></i> <span data-i18n="add_key_title">Add New Public Key (Paste ~/.ssh/id_ed25519.pub / id_rsa.pub)</span></div>
+                        <textarea id="ssh-new-key-input" class="cmd-input" style="width: 100%; height: 60px; font-size: 0.75rem; resize: vertical; margin-bottom: 8px;" placeholder="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5... user@laptop"></textarea>
+                        <button class="btn btn-primary" onclick="addSshKey()"><i class="fa-solid fa-key"></i> <span data-i18n="btn_add_key">Add Public Key</span></button>
+                    </div>
+                </div>
+
+                <!-- Sub-panel 2: Config Editor -->
+                <div id="ssh-subpanel-config" style="margin-top: 12px; display: none;">
+                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+                        <span style="font-size: 0.78rem; color: var(--text-dim);" data-i18n="config_desc">Direct edit of /data/adb/ssh/sshd_config (Auto-restarts server on save)</span>
+                        <div style="display: flex; gap: 6px;">
+                            <button class="btn" onclick="loadSshConfig()"><i class="fa-solid fa-arrows-rotate"></i> <span data-i18n="btn_reload">Reload</span></button>
+                            <button class="btn btn-primary" onclick="saveSshConfig()"><i class="fa-solid fa-floppy-disk"></i> <span data-i18n="btn_save">Save Config</span></button>
+                        </div>
+                    </div>
+                    <textarea id="ssh-config-editor" class="cmd-input" style="width: 100%; height: 260px; font-family: monospace; font-size: 0.76rem; line-height: 1.4; resize: vertical;"></textarea>
+                </div>
+
+                <!-- Sub-panel 3: Server Log Viewer -->
+                <div id="ssh-subpanel-logs" style="margin-top: 12px; display: none;">
+                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+                        <span style="font-size: 0.78rem; color: var(--text-dim);" data-i18n="log_desc">Recent server activities from /data/adb/ssh/sshd.log</span>
+                        <div style="display: flex; gap: 6px;">
+                            <button class="btn" onclick="loadSshLog()"><i class="fa-solid fa-arrows-rotate"></i> <span data-i18n="btn_refresh">Refresh</span></button>
+                            <button class="btn" onclick="clearSshLog()"><i class="fa-solid fa-trash"></i> <span data-i18n="btn_clear_log">Clear Log</span></button>
+                        </div>
+                    </div>
+                    <div id="ssh-log-viewer" class="terminal" style="height: 240px; margin-bottom: 0;">Loading logs...</div>
+                </div>
+
+                <!-- Sub-panel 4: Synchronized Password & Auth Manager -->
+                <div id="ssh-subpanel-password" style="margin-top: 12px; display: none;">
+                    <div style="background: rgba(0, 0, 0, 0.25); padding: 16px 18px; border-radius: 10px; border: 1px solid rgba(255, 255, 255, 0.06); max-width: 520px;">
+                        <div style="font-size: 0.85rem; font-weight: 600; color: var(--accent-cyan); margin-bottom: 4px;">
+                            <i class="fa-solid fa-shield-halved"></i> <span data-i18n="pwd_sync_title">Synchronized Password (Webroot & SSH)</span>
+                        </div>
+                        <div style="font-size: 0.74rem; color: var(--text-dim); margin-bottom: 16px;" data-i18n="pwd_sync_desc">
+                            Changing your password here updates both the Webroot dashboard login and the OpenSSH server password for user root instantly.
+                        </div>
+
+                        <form id="change-pwd-form" onsubmit="submitChangePassword(event)">
+                            <div style="margin-bottom: 12px;">
+                                <label style="display: block; font-size: 0.75rem; font-weight: 600; color: var(--text-muted); margin-bottom: 4px;" data-i18n="pwd_current_label">Current Password</label>
+                                <div class="login-input-wrap">
+                                    <i class="fa-solid fa-lock prefix-icon"></i>
+                                    <input type="password" id="input-curr-pwd" class="login-input" required placeholder="••••••••••••" autocomplete="current-password" style="padding: 9px 14px 9px 38px; font-size: 0.82rem;">
+                                    <button type="button" class="login-toggle-eye" onclick="togglePasswordVisibility('input-curr-pwd', this)">
+                                        <i class="fa-solid fa-eye"></i>
+                                    </button>
+                                </div>
+                            </div>
+                            <div style="margin-bottom: 12px;">
+                                <label style="display: block; font-size: 0.75rem; font-weight: 600; color: var(--text-muted); margin-bottom: 4px;" data-i18n="pwd_new_label">New Password</label>
+                                <div class="login-input-wrap">
+                                    <i class="fa-solid fa-key prefix-icon"></i>
+                                    <input type="password" id="input-new-pwd" class="login-input" required placeholder="Min. 4 characters" autocomplete="new-password" style="padding: 9px 14px 9px 38px; font-size: 0.82rem;">
+                                    <button type="button" class="login-toggle-eye" onclick="togglePasswordVisibility('input-new-pwd', this)">
+                                        <i class="fa-solid fa-eye"></i>
+                                    </button>
+                                </div>
+                            </div>
+                            <div style="margin-bottom: 16px;">
+                                <label style="display: block; font-size: 0.75rem; font-weight: 600; color: var(--text-muted); margin-bottom: 4px;" data-i18n="pwd_confirm_label">Confirm New Password</label>
+                                <div class="login-input-wrap">
+                                    <i class="fa-solid fa-circle-check prefix-icon"></i>
+                                    <input type="password" id="input-confirm-pwd" class="login-input" required placeholder="Repeat new password" autocomplete="new-password" style="padding: 9px 14px 9px 38px; font-size: 0.82rem;">
+                                    <button type="button" class="login-toggle-eye" onclick="togglePasswordVisibility('input-confirm-pwd', this)">
+                                        <i class="fa-solid fa-eye"></i>
+                                    </button>
+                                </div>
+                            </div>
+
+                            <button type="submit" id="btn-save-pwd" class="btn btn-primary" style="padding: 9px 18px; font-weight: 600;">
+                                <i class="fa-solid fa-floppy-disk"></i> <span data-i18n="pwd_btn_save">Update & Sync Password</span>
+                            </button>
+                        </form>
+
+                        <!-- Current Session & Logout Action -->
+                        <div style="margin-top: 18px; padding-top: 14px; border-top: 1px solid rgba(255, 255, 255, 0.08); display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px;">
+                            <div>
+                                <div style="font-size: 0.82rem; font-weight: 600; color: #fff;">
+                                    <i class="fa-solid fa-user-shield" style="color: var(--accent-cyan); margin-right: 6px;"></i>
+                                    <span data-i18n="session_active_label">Current Session: Logged in as</span> <code style="color: var(--accent-cyan); font-weight: bold;">root</code>
+                                </div>
+                                <div style="font-size: 0.72rem; color: var(--text-dim);" data-i18n="session_logout_desc">
+                                    Terminate active browser session and return to login screen.
+                                </div>
+                            </div>
+                            <button type="button" class="btn btn-logout" onclick="handleLogout()" style="padding: 8px 18px;">
+                                <i class="fa-solid fa-right-from-bracket"></i> <span data-i18n="btn_logout">Logout</span>
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- TERMINAL & DIAGNOSTICS CARD -->
+        <div class="card" id="card-terminal" style="grid-column: 1 / -1; margin-bottom: 30px;">
+            <div class="card-header">
+                <div class="card-title"><i class="fa-solid fa-terminal"></i> <span data-i18n="terminal_title">Diagnostic Terminal</span></div>
+                <span class="badge" data-i18n="terminal_badge">Root Privileged</span>
+            </div>
+            <div class="cmd-input-group">
+                <input type="text" class="cmd-input" id="cmd-input" placeholder="Type command (e.g. lsusb, amp-status, tinymix)..." onkeydown="if(event.key==='Enter') executeCustomCmd()">
+                <button class="btn btn-primary" onclick="executeCustomCmd()"><i class="fa-solid fa-play"></i> <span data-i18n="btn_execute">Run</span></button>
+            </div>
+            <div class="btn-group" style="margin-top: 10px;">
+                <button class="btn" onclick="runCmd('amp-status')"><i class="fa-solid fa-file-waveform"></i> amp-status</button>
+                <button class="btn" onclick="runCmd('cat /proc/asound/card1/stream0 2>/dev/null || cat /proc/asound/card0/stream0 2>/dev/null')"><i class="fa-solid fa-wave-square"></i> stream0</button>
+                <button class="btn" onclick="runCmd('otg-trigger status')"><i class="fa-solid fa-bolt"></i> otg status</button>
+                <button class="btn" onclick="runCmd('cat /proc/asound/cards')"><i class="fa-solid fa-music"></i> sound cards</button>
+            </div>
+            <div class="terminal" id="terminal-out" style="margin-top: 10px;">Console output will be displayed here...</div>
+        </div>
+
+    </div> <!-- /#panel-tab-network -->
+    </div> <!-- /#view-panel -->
+
+    <!-- VIEW 2: AMPLIFIER (Hardware Controls & Audio Settings) -->
+    <div id="view-amplifier" class="app-view">
+        <!-- Amplifier Category Tabs (Sub-Navigation at Top) -->
+        <div class="view-tabs" id="amp-tabs">
+            <button class="view-tab active" id="tab-amp-power" onclick="switchAmpTab('power')">
+                <i class="fa-solid fa-bolt"></i> <span data-i18n="tab_amp_power">Power & Relays</span>
+            </button>
+            <button class="view-tab" id="tab-amp-dsp" onclick="switchAmpTab('dsp')">
+                <i class="fa-brands fa-bluetooth-b"></i> <span data-i18n="tab_amp_dsp">Bluetooth & DSP</span>
+            </button>
+            <button class="view-tab" id="tab-amp-thermal" onclick="switchAmpTab('thermal')">
+                <i class="fa-solid fa-fan"></i> <span data-i18n="tab_amp_thermal">Thermal & Fan</span>
+            </button>
+            <button class="view-tab" id="tab-amp-diag" onclick="switchAmpTab('diag')">
+                <i class="fa-solid fa-screwdriver-wrench"></i> <span data-i18n="tab_amp_diag">Diagnostics</span>
+            </button>
+        </div>
+
+        <!-- AMP TAB 1: POWER & RELAYS -->
+        <div id="amp-tab-power" class="amp-tab-content active">
+            <!-- AMP STATUS HERO CARD (Master Power & State) -->
+            <div class="card" style="grid-column: 1 / -1; border-top: 3px solid var(--accent);">
+                <div class="card-header">
+                    <div class="card-title"><i class="fa-solid fa-bolt-lightning"></i> <span data-i18n="amp_hero_title">Amplifier Hardware State</span></div>
+                    <span class="badge" id="amp-hero-status-badge">STANDBY</span>
+                </div>
+                <div style="display: flex; gap: 20px; flex-wrap: wrap; align-items: center; justify-content: space-between; padding: 10px 0;">
+                    <div style="display: flex; gap: 16px; align-items: center;">
+                        <button id="btn-amp-power-toggle" class="amp-power-toggle-btn pwr-standby" onclick="toggleAmpPower()" title="Toggle Master Power">
+                            <i class="fa-solid fa-power-off" id="amp-power-icon"></i>
+                        </button>
+                        <div>
+                            <div style="font-size: 1.15rem; font-weight: 700; color: #fff; display: flex; align-items: center; gap: 8px;">
+                                <span id="amp-power-state-label">STANDBY</span>
+                                <span id="amp-power-loading-spinner" style="display: none; font-size: 0.95rem; color: var(--accent-cyan);"><i class="fa-solid fa-circle-notch fa-spin"></i></span>
+                            </div>
+                            <div style="font-size: 0.8rem; color: var(--text-dim);" id="amp-power-desc-label">SMPS Rails Idle • Protections Active</div>
+                        </div>
+                    </div>
+                    <div style="display: flex; gap: 14px; align-items: center; flex-wrap: wrap;">
+                        <!-- Power Bypass Switch Option (Bypass self-test on power ON) -->
+                        <div style="display: flex; align-items: center; gap: 12px; background: rgba(13, 18, 29, 0.7); border: 1px solid var(--border-color); padding: 8px 14px; border-radius: 10px;">
+                            <div style="display: flex; flex-direction: column;">
+                                <span style="font-size: 0.82rem; font-weight: 600; color: var(--text-main); display: flex; align-items: center; gap: 6px;">
+                                    <i class="fa-solid fa-forward-step" style="color: var(--accent-warn); font-size: 0.8rem;"></i>
+                                    <span data-i18n="amp_bypass_switch_title">Power Bypass</span>
+                                </span>
+                                <span style="font-size: 0.7rem; color: var(--text-dim);" data-i18n="amp_bypass_switch_desc">Bypass self-test on power ON</span>
+                            </div>
+                            <label class="toggle-switch">
+                                <input type="checkbox" id="switch-amp-pwr-bypass">
+                                <span class="toggle-slider"></span>
+                            </label>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            <!-- CARD 1: RELAYS & OUTPUT PROTECTIONS -->
+            <div class="card">
+                <div class="card-header">
+                    <div class="card-title"><i class="fa-solid fa-shield-halved"></i> <span data-i18n="amp_relays_title">Output Relay & Proteksi</span></div>
+                    <span class="badge" id="amp-relays-badge">STANDBY</span>
+                </div>
+                <div class="stat-row" style="flex-direction: column; align-items: flex-start; gap: 4px;">
+                    <span class="stat-label"><i class="fa-solid fa-power-off"></i> <span data-i18n="amp_spk_protector">Power Protektor Speaker (GPIO 25)</span></span>
+                    <div style="font-size: 0.72rem; color: var(--text-dim); line-height: 1.35;" data-i18n="amp_spk_protector_desc">
+                        Proteksi hardware DC selalu aktif permanen & tidak bisa di-bypass. Saklar ini mengontrol daya modul protektor untuk memutus speaker (cut-off) bila terjadi beban lebih / volume berlebih.
+                    </div>
+                    <div class="segmented-group" style="margin-top: 4px; align-self: flex-start;">
+                        <button class="segmented-btn" id="btn-spk-on" onclick="sendAmpCmd('spk-on')" style="padding: 4px 10px; font-size: 0.72rem;">
+                            <i class="fa-solid fa-link"></i> <span data-i18n="amp_protect_on">Terhubung (ON)</span>
+                        </button>
+                        <button class="segmented-btn" id="btn-spk-off" onclick="sendAmpCmd('spk-off')" style="padding: 4px 10px; font-size: 0.72rem;">
+                            <i class="fa-solid fa-link-slash"></i> <span data-i18n="amp_protect_bypass">Putus / Cut-Off</span>
+                        </button>
+                    </div>
+                </div>
+                <div class="stat-row" style="flex-direction: column; align-items: flex-start; gap: 8px;">
+                    <div style="display: flex; justify-content: space-between; width: 100%; align-items: center;">
+                        <span class="stat-label"><i class="fa-solid fa-clock"></i> <span data-i18n="amp_sleep_timer">Amplifier Sleep Timer</span></span>
+                        <span class="badge" id="amp-sleep-countdown-badge">OFF</span>
+                    </div>
+                    <div style="display: flex; gap: 6px; flex-wrap: wrap; width: 100%; align-items: center;">
+                        <button class="btn btn-sleep-chip" data-min="0" onclick="setAmpSleepTimer(0)">OFF</button>
+                        <button class="btn btn-sleep-chip" data-min="15" onclick="setAmpSleepTimer(15)">15m</button>
+                        <button class="btn btn-sleep-chip" data-min="30" onclick="setAmpSleepTimer(30)">30m</button>
+                        <button class="btn btn-sleep-chip" data-min="60" onclick="setAmpSleepTimer(60)">60m</button>
+                        <button class="btn btn-sleep-chip" data-min="90" onclick="setAmpSleepTimer(90)">90m</button>
+                        <button class="btn btn-sleep-chip" data-min="120" onclick="setAmpSleepTimer(120)">120m</button>
+                        <div style="display: flex; gap: 4px; align-items: center; margin-left: auto;">
+                            <input type="number" class="cmd-input" id="amp-sleep-min" value="30" min="1" max="360" style="padding: 4px 6px; width: 55px; text-align: center; height: 28px;">
+                            <button class="btn btn-primary" onclick="setAmpSleepTimer()" style="height: 28px; padding: 0 8px;"><i class="fa-solid fa-check"></i></button>
+                        </div>
+                    </div>
+                </div>
+                <div class="stat-row">
+                    <span class="stat-label"><i class="fa-solid fa-shield-halved"></i> <span data-i18n="amp_hw_dc_guard">Proteksi Hardware DC</span></span>
+                    <span class="stat-val val-green" data-i18n="amp_hw_dc_guard_val">Selalu Aktif (Hardware Guard)</span>
+                </div>
+                <div class="stat-row">
+                    <span class="stat-label"><i class="fa-solid fa-triangle-exclamation"></i> <span data-i18n="amp_dc_offset_fault">Status DC Offset</span></span>
+                    <span class="stat-val" id="amp-dc-fault-val">NORMAL (Aman)</span>
+                </div>
+            </div>
+
+            <!-- CARD 4: SMPS POWER SUPPLY & PROTECTIONS -->
+            <div class="card">
+                <div class="card-header">
+                    <div class="card-title"><i class="fa-solid fa-plug"></i> <span data-i18n="amp_smps_title">SMPS (65V) Power Supply</span></div>
+                    <span class="badge" id="amp-smps-mode-badge">PROTECTED</span>
+                </div>
+                <div class="stat-row">
+                    <span class="stat-label"><i class="fa-solid fa-bolt"></i> <span data-i18n="amp_standby_rail">Standby Rail (12V)</span></span>
+                    <span class="stat-val" id="amp-stby-volt-val">-- V</span>
+                </div>
+                <div class="stat-row">
+                    <span class="stat-label"><i class="fa-solid fa-car-battery"></i> <span data-i18n="amp_main_rail">Main SMPS Rail (65V)</span></span>
+                    <span class="stat-val" id="amp-smps-volt-val">-- V</span>
+                </div>
+                <div class="stat-row">
+                    <span class="stat-label"><i class="fa-solid fa-microchip"></i> <span>Logic Rail (3.3V)</span></span>
+                    <span class="stat-val" id="amp-vdd-volt-val" style="color: var(--accent-cyan); font-weight: 700;">-- V</span>
+                </div>
+                <div class="stat-row">
+                    <span class="stat-label"><i class="fa-solid fa-server"></i> <span>System Rail (5.0V)</span></span>
+                    <span class="stat-val" id="amp-esp-volt-val" style="color: var(--accent-cyan); font-weight: 700;">-- V</span>
+                </div>
+                <div class="stat-row">
+                    <span class="stat-label"><i class="fa-solid fa-shield-heart"></i> <span data-i18n="amp_smps_protect">Protection Monitor</span></span>
+                    <div class="segmented-group">
+                        <button class="segmented-btn" id="btn-smps-on" onclick="sendAmpCmd('smps-on')"><i class="fa-solid fa-shield"></i> <span data-i18n="amp_protect_on">Active</span></button>
+                        <button class="segmented-btn" id="btn-smps-off" onclick="sendAmpCmd('smps-off')"><i class="fa-solid fa-shield-slash"></i> <span data-i18n="amp_protect_bypass">Bypass</span></button>
+                    </div>
+                </div>
+                <div class="stat-row">
+                    <span class="stat-label"><i class="fa-solid fa-circle-down"></i> <span data-i18n="amp_smps_cutoff">Under-Volt Cutoff</span></span>
+                    <div style="display: flex; gap: 6px; align-items: center; max-width: 180px;">
+                        <input type="number" step="0.5" class="cmd-input" id="amp-smps-cutoff-val" value="24.0" min="15.0" max="36.0" style="padding: 6px 8px; width: 75px; text-align: center;">
+                        <button class="btn btn-primary" onclick="setAmpSmpsCutoff()"><i class="fa-solid fa-check"></i> <span data-i18n="amp_btn_set">Set</span></button>
+                    </div>
+                </div>
+                <div class="stat-row">
+                    <span class="stat-label"><i class="fa-solid fa-circle-up"></i> <span>Recovery Threshold</span></span>
+                    <div style="display: flex; gap: 6px; align-items: center; max-width: 180px;">
+                        <input type="number" step="0.5" class="cmd-input" id="amp-smps-rec-val" value="11.5" min="10.0" max="36.0" style="padding: 6px 8px; width: 75px; text-align: center;">
+                        <button class="btn btn-primary" onclick="setAmpSmpsRecovery()"><i class="fa-solid fa-check"></i> <span data-i18n="amp_btn_set">Set</span></button>
+                    </div>
+                </div>
+                <div class="stat-row">
+                    <span class="stat-label"><i class="fa-solid fa-ear-listen"></i> <span>Signal Auto-Sense</span></span>
+                    <div class="segmented-group">
+                        <button class="segmented-btn" id="btn-auto-sense-on" onclick="setAmpAutoSense(true)"><i class="fa-solid fa-check"></i> Enabled</button>
+                        <button class="segmented-btn" id="btn-auto-sense-off" onclick="setAmpAutoSense(false)"><i class="fa-solid fa-ban"></i> Disabled</button>
+                    </div>
+                </div>
+            </div>
+        </div> <!-- /#amp-tab-power -->
+
+        <!-- AMP TAB 2: BLUETOOTH & DSP -->
+        <div id="amp-tab-dsp" class="amp-tab-content">
+            <!-- CARD 2: BLUETOOTH & DSP (QCC3008/QCC5125 GAIA) -->
+            <div class="card" style="grid-column: 1 / -1;">
+                <div class="card-header">
+                    <div class="card-title"><i class="fa-brands fa-bluetooth-b"></i> <span data-i18n="amp_bt_title">Bluetooth & Hardware DSP</span></div>
+                    <span class="badge" id="amp-bt-badge">POWER OFF</span>
+                </div>
+                <div class="stat-row" style="background: rgba(13, 17, 23, 0.7); border-radius: 6px; padding: 10px 12px; margin-bottom: 8px; border: 1px solid var(--border-color);">
+                    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; width: 100%;">
+                        <div>
+                            <div style="font-size: 0.72rem; color: var(--text-dim); text-transform: uppercase; font-family: 'JetBrains Mono', monospace; font-weight: bold;">QCC5125 Power</div>
+                            <div id="amp-bt-qcc-pwr" style="font-size: 0.85rem; font-weight: bold; color: var(--text-dim); font-family: 'JetBrains Mono', monospace;">OFF</div>
+                        </div>
+                        <div>
+                            <div style="font-size: 0.72rem; color: var(--text-dim); text-transform: uppercase; font-family: 'JetBrains Mono', monospace; font-weight: bold;">SPP Link</div>
+                            <div id="amp-bt-spp-state" style="font-size: 0.85rem; font-weight: bold; color: var(--text-dim); font-family: 'JetBrains Mono', monospace;">DISCONNECTED</div>
+                        </div>
+                        <div>
+                            <div style="font-size: 0.72rem; color: var(--text-dim); text-transform: uppercase; font-family: 'JetBrains Mono', monospace; font-weight: bold;">Signal (RSSI)</div>
+                            <div id="amp-bt-rssi" style="font-size: 0.85rem; font-weight: bold; color: var(--text-main); font-family: 'JetBrains Mono', monospace;">-- dBm</div>
+                        </div>
+                        <div>
+                            <div style="font-size: 0.72rem; color: var(--text-dim); text-transform: uppercase; font-family: 'JetBrains Mono', monospace; font-weight: bold;">ESP32 BT TX</div>
+                            <div id="amp-bt-esp-tx" style="font-size: 0.85rem; font-weight: bold; color: var(--text-dim); font-family: 'JetBrains Mono', monospace;">STANDBY</div>
+                        </div>
+                        <div>
+                            <div style="font-size: 0.72rem; color: var(--text-dim); text-transform: uppercase; font-family: 'JetBrains Mono', monospace; font-weight: bold;">Active Codec</div>
+                            <div id="amp-bt-codec" style="font-size: 0.85rem; font-weight: bold; color: var(--text-dim); font-family: 'JetBrains Mono', monospace;">--</div>
+                        </div>
+                    </div>
+                </div>
+                <div class="stat-row">
+                    <span class="stat-label"><i class="fa-solid fa-power-off"></i> <span data-i18n="amp_bt_power">Bluetooth Module</span></span>
+                    <div class="segmented-group">
+                        <button class="segmented-btn" id="btn-bt-on" onclick="sendAmpCmd('bt-on')"><i class="fa-solid fa-check"></i> BT ON</button>
+                        <button class="segmented-btn" id="btn-bt-off" onclick="sendAmpCmd('bt-off')"><i class="fa-solid fa-ban"></i> AUX Mode</button>
+                    </div>
+                </div>
+                <div class="stat-row">
+                    <span class="stat-label"><i class="fa-solid fa-sliders"></i> <span data-i18n="amp_dsp_preset">Hardware EQ Preset</span></span>
+                    <select class="custom-select" id="amp-eq-preset" onchange="sendAmpCmd('setpreset ' + this.value)" style="max-width: 180px;">
+                        <option value="0">0: Flat / Bypass</option>
+                        <option value="1">1: Bass Boost</option>
+                        <option value="2">2: Treble Boost</option>
+                        <option value="3">3: Vocal / Mid</option>
+                        <option value="4">4: Classical</option>
+                        <option value="5">5: Rock</option>
+                        <option value="6">6: Jazz</option>
+                    </select>
+                </div>
+                <div class="stat-row">
+                    <span class="stat-label"><i class="fa-solid fa-wave-square"></i> <span data-i18n="amp_dsp_enhancements">Enhancements</span></span>
+                    <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                        <button class="btn-toggle" id="btn-amp-bass" onclick="toggleAmpBass()">
+                            <i class="fa-solid fa-drum"></i> <span>Bass Boost</span>
+                            <span class="toggle-pill" id="pill-amp-bass">OFF</span>
+                        </button>
+                        <button class="btn-toggle" id="btn-amp-3d" onclick="toggleAmp3D()">
+                            <i class="fa-solid fa-cube"></i> <span>3D Audio</span>
+                            <span class="toggle-pill" id="pill-amp-3d">OFF</span>
+                        </button>
+                    </div>
+                </div>
+                <div class="stat-row" style="flex-direction: column; align-items: flex-start; gap: 8px;">
+                    <div style="display: flex; justify-content: space-between; width: 100%; align-items: center;">
+                        <span class="stat-label"><i class="fa-solid fa-arrows-split-up-and-left"></i> <span data-i18n="audio_ch_mode_title">Mode Routing Kanal Audio (R/L)</span></span>
+                        <span class="badge" id="amp-ch-badge">STEREO</span>
+                    </div>
+                    <div class="segmented-group" style="width: 100%; display: flex; flex-wrap: wrap; gap: 4px;">
+                        <button class="segmented-btn" id="btn-ch-0" onclick="setChannelMode(0)"><i class="fa-solid fa-headphones"></i> <span data-i18n="ch_stereo">STEREO (L/R)</span></button>
+                        <button class="segmented-btn" id="btn-ch-1" onclick="setChannelMode(1)"><i class="fa-solid fa-arrow-left"></i> <span data-i18n="ch_left">KIRI (L-CH)</span></button>
+                        <button class="segmented-btn" id="btn-ch-2" onclick="setChannelMode(2)"><i class="fa-solid fa-arrow-right"></i> <span data-i18n="ch_right">KANAN (R-CH)</span></button>
+                        <button class="segmented-btn" id="btn-ch-3" onclick="setChannelMode(3)"><i class="fa-solid fa-code-merge"></i> <span data-i18n="ch_mono">MONO (L+R)</span></button>
+                    </div>
+                    <div id="amp-ch-desc" style="font-size: 0.76rem; color: var(--text-dim); margin-top: 2px;" data-i18n="audio_ch_mode_desc">Pengaturan perutean kanal audio stereo (Stereo, Kiri, Kanan, Mono downmix). Tersimpan di NVS DSP hardware dan Android.</div>
+                </div>
+                <div class="stat-row" style="flex-direction: column; align-items: flex-start; gap: 8px;">
+                    <div style="display: flex; justify-content: space-between; width: 100%; align-items: center;">
+                        <span class="stat-label"><i class="fa-solid fa-hourglass-half"></i> <span>Bluetooth Idle Auto-Off Timer</span></span>
+                        <span class="badge" id="amp-bt-autooff-badge">NEVER</span>
+                    </div>
+                    <div style="display: flex; gap: 6px; flex-wrap: wrap; width: 100%;">
+                        <button class="btn btn-bt-chip" data-min="0" onclick="setAmpBtAutoOff(0)">NEVER</button>
+                        <button class="btn btn-bt-chip" data-min="5" onclick="setAmpBtAutoOff(5)">5m</button>
+                        <button class="btn btn-bt-chip" data-min="10" onclick="setAmpBtAutoOff(10)">10m</button>
+                        <button class="btn btn-bt-chip" data-min="15" onclick="setAmpBtAutoOff(15)">15m</button>
+                        <button class="btn btn-bt-chip" data-min="30" onclick="setAmpBtAutoOff(30)">30m</button>
+                        <button class="btn btn-bt-chip" data-min="60" onclick="setAmpBtAutoOff(60)">60m</button>
+                    </div>
+                </div>
+                <div class="stat-row">
+                    <span class="stat-label"><i class="fa-solid fa-tower-broadcast"></i> <span data-i18n="amp_bt_pairing">Pairing & Controls</span></span>
+                    <div class="btn-group">
+                        <button class="btn" onclick="sendAmpCmd('enterpairing')"><i class="fa-solid fa-link"></i> Pair</button>
+                        <button class="btn btn-warning" onclick="promptDangerAction('Hapus Bluetooth PDL', 'Apakah Anda yakin ingin menghapus seluruh daftar perangkat Bluetooth yang pernah terpasang (PDL) pada modul QCC5125?', () => sendAmpCmd('deletepdl'), 'Hapus PDL')"><i class="fa-solid fa-trash-can"></i> Clear PDL</button>
+                        <button class="btn btn-danger" onclick="promptDangerAction('Reboot Qualcomm QCC5125', 'Apakah Anda yakin ingin me-reboot modul Bluetooth Qualcomm QCC5125? Koneksi audio Bluetooth akan terputus.', () => sendAmpCmd('qcc_reboot'), 'Reboot QCC')"><i class="fa-solid fa-rotate"></i> Reboot QCC</button>
+                    </div>
+                </div>
+                <div class="stat-row">
+                    <span class="stat-label"><i class="fa-solid fa-volume-high"></i> <span data-i18n="amp_bt_vol">QCC Volume</span></span>
+                    <div style="display: flex; gap: 10px; align-items: center; width: 60%; max-width: 220px;">
+                        <input type="range" class="volume-slider" id="amp-bt-vol-slider" min="0" max="127" value="100" oninput="document.getElementById('amp-bt-vol-num').innerText = this.value" onchange="sendAmpCmd('changevolume ' + this.value)" style="flex: 1;">
+                        <span id="amp-bt-vol-num" style="width: 32px; font-family: monospace; font-size: 0.85rem; text-align: right;">100</span>
+                    </div>
+                </div>
+            </div>
+        </div> <!-- /#amp-tab-dsp -->
+
+        <!-- AMP TAB 3: THERMAL & COOLING -->
+        <div id="amp-tab-thermal" class="amp-tab-content">
+            <!-- CARD 3: THERMAL & COOLING MANAGEMENT -->
+            <div class="card" style="grid-column: 1 / -1;">
+                <div class="card-header">
+                    <div class="card-title"><i class="fa-solid fa-fan"></i> <span data-i18n="amp_cooling_title">Thermal & Fan Control</span></div>
+                    <span class="badge" id="amp-fan-mode-badge">AUTO</span>
+                </div>
+                <div class="stat-row">
+                    <span class="stat-label"><i class="fa-solid fa-temperature-high"></i> <span data-i18n="amp_stereo_temp">Stereo Amplifier Temp</span></span>
+                    <span class="stat-val" id="amp-heat-temp-val">-- °C</span>
+                </div>
+                <div class="stat-row">
+                    <span class="stat-label"><i class="fa-solid fa-temperature-half"></i> <span data-i18n="amp_sub_temp">Subwoofer Amplifier Temp</span></span>
+                    <span class="stat-val" id="amp-sub-temp-val">-- °C</span>
+                </div>
+                <div class="stat-row">
+                    <span class="stat-label"><i class="fa-solid fa-bolt"></i> <span data-i18n="amp_smps_temp">SMPS Power Temp</span></span>
+                    <span class="stat-val" id="amp-smps-temp-val">-- °C</span>
+                </div>
+                <div class="stat-row">
+                    <span class="stat-label"><i class="fa-solid fa-microchip"></i> <span data-i18n="amp_fan_mode">Fan Governor</span></span>
+                    <div class="segmented-group">
+                        <button class="segmented-btn" id="btn-fan-auto" onclick="sendAmpCmd('fan-auto')"><i class="fa-solid fa-wand-magic-sparkles"></i> <span data-i18n="amp_fan_auto">Auto</span></button>
+                        <button class="segmented-btn" id="btn-fan-custom" onclick="sendAmpCmd('fan-custom')"><i class="fa-solid fa-hand"></i> <span data-i18n="amp_fan_manual">Manual</span></button>
+                    </div>
+                </div>
+                <div class="stat-row">
+                    <span class="stat-label"><i class="fa-solid fa-gauge-high"></i> <span data-i18n="amp_fan_duty">Manual Fan PWM</span></span>
+                    <div style="display: flex; gap: 10px; align-items: center; width: 60%; max-width: 220px;">
+                        <input type="range" class="volume-slider" id="amp-fan-duty-slider" min="0" max="1023" value="512" oninput="document.getElementById('amp-fan-duty-num').innerText = Math.round(this.value/10.23) + '%'" onchange="sendAmpCmd('fan-duty ' + this.value)" style="flex: 1;">
+                        <span id="amp-fan-duty-num" style="width: 42px; font-family: monospace; font-size: 0.85rem; text-align: right;">50%</span>
+                    </div>
+                </div>
+                <div class="stat-row">
+                    <span class="stat-label"><i class="fa-solid fa-crosshairs"></i> <span>PID Target Setpoint</span></span>
+                    <div style="display: flex; gap: 10px; align-items: center; width: 60%; max-width: 220px;">
+                        <input type="range" class="volume-slider" id="amp-pid-sp-slider" min="35" max="65" step="0.5" value="45" oninput="document.getElementById('amp-pid-sp-num').innerText = this.value + '°C'" onchange="setAmpPidSetpoint(this.value)" style="flex: 1;">
+                        <span id="amp-pid-sp-num" style="width: 48px; font-family: monospace; font-size: 0.85rem; text-align: right;">45.0°C</span>
+                    </div>
+                </div>
+                <div class="stat-row">
+                    <span class="stat-label"><i class="fa-solid fa-triangle-exclamation"></i> <span>OTP Cutoff Threshold</span></span>
+                    <div style="display: flex; gap: 10px; align-items: center; width: 60%; max-width: 220px;">
+                        <input type="range" class="volume-slider" id="amp-otp-thr-slider" min="65" max="95" step="0.5" value="75" oninput="document.getElementById('amp-otp-thr-num').innerText = this.value + '°C'" onchange="setAmpOtpThreshold(this.value)" style="flex: 1;">
+                        <span id="amp-otp-thr-num" style="width: 48px; font-family: monospace; font-size: 0.85rem; text-align: right;">75.0°C</span>
+                    </div>
+                </div>
+            </div>
+
+            <!-- CARD: 1-WIRE MULTI-SENSOR TEMPERATURE MANAGER (GPIO 27) -->
+            <div class="card" style="grid-column: 1 / -1; border-top: 3px solid var(--accent-cyan);">
+                <div class="card-header">
+                    <div class="card-title"><i class="fa-solid fa-microchip"></i> <span>DS18B20 1-Wire Temperature Sensor Identification (GPIO 27)</span></div>
+                    <span class="badge active">MULTI-SENSOR NVS</span>
+                </div>
+                <div class="stat-row">
+                    <span class="stat-label"><i class="fa-solid fa-wave-square"></i> <span>Stereo Amplifier ROM Address</span></span>
+                    <code class="stat-val val-cyan" id="temp-rom-stereo">--</code>
+                </div>
+                <div class="stat-row">
+                    <span class="stat-label"><i class="fa-solid fa-drum"></i> <span>Subwoofer Amplifier ROM Address</span></span>
+                    <code class="stat-val val-cyan" id="temp-rom-sub">--</code>
+                </div>
+                <div class="stat-row">
+                    <span class="stat-label"><i class="fa-solid fa-bolt"></i> <span>SMPS Power Supply ROM Address</span></span>
+                    <code class="stat-val val-cyan" id="temp-rom-smps">--</code>
+                </div>
+                <div class="btn-group" style="margin-top: 10px;">
+                    <button class="btn btn-primary" onclick="scanTempSensors()">
+                        <i class="fa-solid fa-magnifying-glass"></i> <span>Scan & Check Sensor Address</span>
+                    </button>
+                    <button class="btn" onclick="swapTempSensors('stereo', 'subwoofer')">
+                        <i class="fa-solid fa-right-left"></i> <span>Swap Stereo ↔ Subwoofer</span>
+                    </button>
+                    <button class="btn" onclick="swapTempSensors('stereo', 'smps')">
+                        <i class="fa-solid fa-right-left"></i> <span>Swap Stereo ↔ SMPS</span>
+                    </button>
+                    <button class="btn" onclick="swapTempSensors('subwoofer', 'smps')">
+                        <i class="fa-solid fa-right-left"></i> <span>Swap Subwoofer ↔ SMPS</span>
+                    </button>
+                </div>
+                <div id="temp-scan-results-box" style="margin-top: 10px;">
+                    <div style="padding: 8px 10px; background: rgba(0, 0, 0, 0.25); border-radius: 8px; color: var(--text-dim); font-size: 0.74rem;">
+                        <i class="fa-solid fa-circle-info"></i> Klik <strong>Scan & Check Sensor Address</strong> untuk mendeteksi alamat ROM 64-bit sensor suhu DS18B20 pada jalur GPIO 27 dan menetapkan fungsinya (Stereo / Subwoofer / SMPS) ke NVS tanpa perlu flash ulang firmware.
+                    </div>
+                </div>
+            </div>
+        </div> <!-- /#amp-tab-thermal -->
+
+        <!-- AMP TAB 4: DIAGNOSTICS & MAINTENANCE -->
+        <div id="amp-tab-diag" class="amp-tab-content">
+            <!-- CARD: AMPLIFIER HARDWARE DIAGNOSTIC STATUS -->
+            <div class="card" style="grid-column: 1 / -1; border-top: 3px solid var(--accent-cyan);">
+                <div class="card-header">
+                    <div class="card-title"><i class="fa-solid fa-microchip"></i> <span>Amplifier Hardware State & Telemetry</span></div>
+                    <span class="badge active-green" id="amp-diag-telemetry-badge">TELEMETRY LINK ACTIVE</span>
+                </div>
+                <div class="stat-row">
+                    <span class="stat-label"><i class="fa-solid fa-heart-pulse"></i> Telemetry Protocol & Baud Rate</span>
+                    <span class="stat-val" style="color: var(--accent-cyan); font-weight: 700;">UART0 @ 921,600 bps</span>
+                </div>
+                <div class="stat-row">
+                    <span class="stat-label"><i class="fa-solid fa-triangle-exclamation"></i> Error Code Monitor</span>
+                    <span class="stat-val" id="amp-diag-err-code" style="color: var(--accent-green); font-weight: 700;">NONE (Healthy)</span>
+                </div>
+                <div class="stat-row">
+                    <span class="stat-label"><i class="fa-solid fa-bolt"></i> SMPS DC Rail (Runtime)</span>
+                    <span class="stat-val" id="amp-diag-smps-val">-- V</span>
+                </div>
+                <div class="stat-row">
+                    <span class="stat-label"><i class="fa-solid fa-temperature-high"></i> Temperature</span>
+                    <span class="stat-val" id="amp-diag-temp-val">-- °C</span>
+                </div>
+                <div class="btn-group" style="margin-top: 10px;">
+                    <button class="btn btn-tweak" onclick="sendAmpCmd('ping')"><i class="fa-solid fa-satellite-dish"></i> Ping ESP32</button>
+                    <button class="btn btn-tweak" onclick="sendAmpCmd('status')"><i class="fa-solid fa-file-lines"></i> Request Status JSON</button>
+                </div>
+            </div>
+
+            <!-- CARD: ADS1115 4-CHANNEL PRECISION HARDWARE VOLTMETER -->
+            <div class="card" style="grid-column: 1 / -1; border-top: 3px solid var(--accent);">
+                <div class="card-header">
+                    <div class="card-title"><i class="fa-solid fa-bolt-lightning"></i> <span>ADS1115 4-Channel Precision Voltmeter (I2C 0x48)</span></div>
+                    <span class="badge active-green" id="amp-ads-status-badge">16-BIT ADC ACTIVE</span>
+                </div>
+                <div class="stat-row">
+                    <span class="stat-label"><i class="fa-solid fa-car-battery"></i> <span>Channel 0: Main SMPS Rail (65V)</span></span>
+                    <span class="stat-val" id="diag-ads-smps-val" style="color: var(--accent-green); font-weight: 700;">-- V</span>
+                </div>
+                <div class="stat-row">
+                    <span class="stat-label"><i class="fa-solid fa-bolt"></i> <span>Channel 1: Standby Aux Rail (12V)</span></span>
+                    <span class="stat-val" id="diag-ads-stby-val" style="color: var(--accent-green); font-weight: 700;">-- V</span>
+                </div>
+                <div class="stat-row">
+                    <span class="stat-label"><i class="fa-solid fa-microchip"></i> <span>Channel 2: Logic 3.3V Rail</span></span>
+                    <span class="stat-val" id="diag-ads-vdd-val" style="color: var(--accent-cyan); font-weight: 700;">-- V</span>
+                </div>
+                <div class="stat-row">
+                    <span class="stat-label"><i class="fa-solid fa-server"></i> <span>Channel 3: System 5.0V Rail</span></span>
+                    <span class="stat-val" id="diag-ads-esp-val" style="color: var(--accent-cyan); font-weight: 700;">-- V</span>
+                </div>
+            </div>
+
+            <!-- CARD: STEREO AUDIO ANALYZER RESISTOR DIVIDER & DC BIAS -->
+            <div class="card" style="grid-column: 1 / -1; border-top: 3px solid var(--accent-yellow);">
+                <div class="card-header">
+                    <div class="card-title"><i class="fa-solid fa-chart-line"></i> <span>Audio Analyzer ADC Resistor Divider & DC Bias</span></div>
+                    <span class="badge" id="amp-adc-bias-badge" style="background: rgba(245, 158, 11, 0.15); color: #f59e0b; border-color: rgba(245, 158, 11, 0.3);">V_BIAS MONITOR</span>
+                </div>
+                <div class="stat-row">
+                    <span class="stat-label"><i class="fa-solid fa-arrow-left"></i> <span>Left Channel Bias (GPIO 34)</span></span>
+                    <span class="stat-val" id="amp-adc-bias-l-val" style="color: var(--accent-cyan); font-family: monospace; font-weight: 700;">-- V (Raw: --)</span>
+                </div>
+                <div class="stat-row">
+                    <span class="stat-label"><i class="fa-solid fa-arrow-right"></i> <span>Right Channel Bias (GPIO 39)</span></span>
+                    <span class="stat-val" id="amp-adc-bias-r-val" style="color: var(--accent-cyan); font-family: monospace; font-weight: 700;">-- V (Raw: --)</span>
+                </div>
+                <div class="stat-row">
+                    <span class="stat-label"><i class="fa-solid fa-arrows-up-down"></i> <span>Audio Peak-to-Peak (Time Domain)</span></span>
+                    <span class="stat-val" id="amp-adc-p2p-val" style="color: #fff; font-family: monospace;">L: -- | R: --</span>
+                </div>
+                <div class="stat-row">
+                    <span class="stat-label"><i class="fa-solid fa-circle-info"></i> <span>Divider Bias State (Ideal ~1.65V)</span></span>
+                    <span class="stat-val" id="amp-adc-bias-status" style="color: var(--accent-green); font-size: 0.8rem;">VIRTUAL GROUND BALANCED</span>
+                </div>
+                <div class="btn-group" style="margin-top: 10px;">
+                    <button class="btn btn-primary" onclick="sendAmpCmd('calibrate')"><i class="fa-solid fa-compass-drafting"></i> Calibrate ADC Zero Bias (calibrate)</button>
+                </div>
+            </div>
+
+            <!-- CARD: DS3231 HARDWARE REAL-TIME CLOCK (RTC) -->
+            <div class="card" style="grid-column: 1 / -1; border-top: 3px solid var(--accent-green);">
+                <div class="card-header">
+                    <div class="card-title"><i class="fa-solid fa-clock"></i> <span>DS3231 Real-Time Clock & TM1637 Display</span></div>
+                    <span class="badge active-green" id="amp-rtc-badge">RTC READY</span>
+                </div>
+                <div class="stat-row">
+                    <span class="stat-label"><i class="fa-solid fa-clock-rotate-left"></i> Hardware Clock (DS3231)</span>
+                    <span class="stat-val" id="amp-rtc-time-val" style="color: var(--accent-cyan); font-weight: 700; font-family: monospace; font-size: 1.05rem;">--:--:--</span>
+                </div>
+                <div class="stat-row">
+                    <span class="stat-label"><i class="fa-solid fa-temperature-half"></i> DS3231 Internal Temp</span>
+                    <span class="stat-val" id="amp-rtc-temp-val">-- °C</span>
+                </div>
+                <div class="stat-row">
+                    <span class="stat-label"><i class="fa-solid fa-wave-square"></i> SQW 1 Hz Hardware Pulse</span>
+                    <span class="stat-val" id="amp-sqw-status-val" style="color: var(--text-dim); font-weight: 600;">GPIO 36 (Belum Terhubung / Fallback Timer)</span>
+                </div>
+                <div class="btn-group" style="margin-top: 10px;">
+                    <button class="btn btn-primary" onclick="syncRtcClock()"><i class="fa-solid fa-arrows-rotate"></i> Sync DS3231 RTC (Local Time)</button>
+                </div>
+            </div>
+
+            <!-- CARD 5: BUZZER, CONTROLS & SYSTEM DIAGNOSTICS -->
+            <div class="card" style="grid-column: 1 / -1;">
+                <div class="card-header">
+                    <div class="card-title"><i class="fa-solid fa-screwdriver-wrench"></i> <span data-i18n="amp_diag_title">Diagnostics & Maintenance</span></div>
+                    <span class="badge" data-i18n="amp_badge_persist">Persisted on Amplifier</span>
+                </div>
+                <div class="stat-row">
+                    <span class="stat-label"><i class="fa-solid fa-bell"></i> <span>Piezo System Buzzer</span></span>
+                    <div class="btn-group">
+                        <button class="btn" id="btn-buzz-on" onclick="setAmpBuzzer(true)"><i class="fa-solid fa-check"></i> Enabled</button>
+                        <button class="btn" id="btn-buzz-off" onclick="setAmpBuzzer(false)"><i class="fa-solid fa-ban"></i> Muted</button>
+                    </div>
+                </div>
+                <div class="stat-row">
+                    <span class="stat-label"><i class="fa-solid fa-volume-high"></i> <span>Buzzer Volume</span></span>
+                    <div style="display: flex; gap: 10px; align-items: center; width: 60%; max-width: 220px;">
+                        <input type="range" class="volume-slider" id="amp-buzz-vol-slider" min="0" max="100" value="80" oninput="document.getElementById('amp-buzz-vol-num').innerText = this.value + '%'" onchange="setAmpBuzzerVol(this.value)" style="flex: 1;">
+                        <span id="amp-buzz-vol-num" style="width: 42px; font-family: monospace; font-size: 0.85rem; text-align: right;">80%</span>
+                    </div>
+                </div>
+                <div class="stat-row">
+                    <span class="stat-label"><i class="fa-solid fa-lock"></i> <span>Front Panel Physical Buttons</span></span>
+                    <div class="segmented-group">
+                        <button class="segmented-btn" id="btn-lock-on" onclick="setAmpBtnLock(true)"><i class="fa-solid fa-lock"></i> Locked</button>
+                        <button class="segmented-btn" id="btn-lock-off" onclick="setAmpBtnLock(false)"><i class="fa-solid fa-lock-open"></i> Unlocked</button>
+                    </div>
+                </div>
+                <div style="display: flex; gap: 10px; flex-wrap: wrap; margin-top: 15px; margin-bottom: 15px;">
+                    <button class="btn" onclick="sendAmpCmd('tone-click')"><i class="fa-solid fa-bell"></i> Click Tone</button>
+                    <button class="btn" onclick="sendAmpCmd('tone-test')"><i class="fa-solid fa-music"></i> Tone Sweep Test</button>
+                    <button class="btn btn-warning" onclick="sendAmpCmd('setup')"><i class="fa-solid fa-vial-circle-check"></i> Run Self-Test Sequence</button>
+                    <button class="btn" onclick="sendAmpCmd('calibrate')"><i class="fa-solid fa-compass-drafting"></i> Calibrate ADC Zero Bias</button>
+                    <button class="btn btn-tweak" onclick="sendAmpCmd('scan')"><i class="fa-solid fa-network-wired"></i> Scan I2C Bus</button>
+                    <button class="btn btn-warning" onclick="sendAmpCmd('alarm_stop')"><i class="fa-solid fa-bell-slash"></i> Silence Alarm</button>
+                    <button class="btn btn-warning" onclick="sendAmpCmd('reboot')"><i class="fa-solid fa-rotate"></i> Reboot ESP32</button>
+                    <button class="btn btn-danger" onclick="promptDangerAction('Factory Reset Amplifier', 'PERINGATAN SANGAT BERBAHAYA: Seluruh data konfigurasi NVS amplifier (volume, preset, alamat sensor suhu, batas proteksi SMPS, tuning PID kipas) akan dihapus kembali ke setelan awal pabrik dan ESP32 akan reboot otomatis! Tindakan ini tidak dapat dibatalkan.', () => sendAmpCmd('factory-reset'), 'Factory Reset')"><i class="fa-solid fa-trash-can"></i> Factory Reset</button>
+                </div>
+                <div style="font-size: 0.76rem; color: var(--text-dim); line-height: 1.5;">
+                    <i class="fa-solid fa-circle-info" style="color: var(--accent-cyan); margin-right: 5px;"></i>
+                    <span data-i18n="amp_persist_note">All hardware volume, EQ presets, SMPS thresholds, and fan duty configurations are stored directly in the amplifier's non-volatile EEPROM/NVS flash memory.</span>
+                </div>
+            </div>
+        </div> <!-- /#amp-tab-diag -->
+    </div> <!-- /#view-amplifier -->
+
+    <!-- VIEW 3: AUDIO ANALYZER AMPLIFIER (Real-Time Visualizer & DSP Controls) -->
+    <div id="view-analyzer" class="app-view">
+        <!-- Analyzer Category Tabs (Sub-Navigation) -->
+        <div class="view-tabs" id="analyzer-tabs">
+            <button class="view-tab active" id="tab-analyzer-spectrum" onclick="switchAnalyzerTab('spectrum')">
+                <i class="fa-solid fa-chart-simple"></i> <span data-i18n="tab_ana_spectrum">Spectrum & VU</span>
+            </button>
+            <button class="view-tab" id="tab-analyzer-engine" onclick="switchAnalyzerTab('engine')">
+                <i class="fa-solid fa-gear"></i> <span data-i18n="tab_ana_engine">Engine & Mode</span>
+            </button>
+            <button class="view-tab" id="tab-analyzer-tuning" onclick="switchAnalyzerTab('tuning')">
+                <i class="fa-solid fa-sliders"></i> <span data-i18n="tab_ana_tuning">Sensitivity & Gate</span>
+            </button>
+        </div>
+
+        <!-- ANALYZER TAB 1: SPECTRUM & VU VISUALIZER -->
+        <div id="analyzer-tab-spectrum" class="analyzer-tab-content active">
+            <!-- SPECTRUM VISUALIZER HERO CARD -->
+            <div class="card" style="grid-column: 1 / -1;">
+                <div class="card-header">
+                    <div class="card-title"><i class="fa-solid fa-chart-simple"></i> <span id="analyzer-card-title" data-i18n="analyzer_title">16-Band KissFFT Dual Spectrum Analyzer</span></div>
+                    <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+                        <span class="badge" id="analyzer-runtime-badge"><i class="fa-solid fa-circle-dot" style="font-size: 0.6rem; color: var(--accent-green); margin-right: 4px;"></i> RUNTIME ACTIVE</span>
+                        <span class="badge" id="analyzer-fps-badge">10 FPS</span>
+                    </div>
+                </div>
+
+                <!-- VISUAL FX & PHYSICS QUICK BAR -->
+                <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; padding-bottom: 10px; border-bottom: 1px solid rgba(255,255,255,0.06);">
+                    <div style="display: flex; gap: 6px; flex-wrap: wrap; align-items: center;">
+                        <button class="btn" id="btn-ana-fx" onclick="cycleFxMode()" style="font-size: 0.74rem; padding: 5px 10px;">
+                            <i class="fa-solid fa-wand-magic-sparkles"></i> FX: <span id="ana-fx-label">GRADIENT</span>
+                        </button>
+                        <button class="btn active" id="btn-ana-peak-hold" onclick="togglePeakHold()" style="font-size: 0.74rem; padding: 5px 10px;">
+                            <i class="fa-solid fa-thumbtack"></i> Peak Hold: <span id="ana-peak-label">ON</span>
+                        </button>
+                        <button class="btn" onclick="resetPeakTracking()" style="font-size: 0.74rem; padding: 5px 10px;">
+                            <i class="fa-solid fa-rotate-left"></i> Reset Peaks
+                        </button>
+                    </div>
+                    <div class="btn-group">
+                        <button class="btn" id="btn-decay-0" onclick="setDecayPreset(0)" style="font-size: 0.72rem; padding: 4px 8px;">FAST</button>
+                        <button class="btn active" id="btn-decay-1" onclick="setDecayPreset(1)" style="font-size: 0.72rem; padding: 4px 8px;">MED</button>
+                        <button class="btn" id="btn-decay-2" onclick="setDecayPreset(2)" style="font-size: 0.72rem; padding: 4px 8px;">SLOW</button>
+                        <button class="btn" id="btn-decay-3" onclick="setDecayPreset(3)" style="font-size: 0.72rem; padding: 4px 8px;">LIQUID</button>
+                    </div>
+                </div>
+
+                <!-- LEFT CHANNEL SPECTRUM -->
+                <div style="margin-top: 10px;">
+                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
+                        <span style="font-size: 0.82rem; font-weight: 700; color: #00e5ff;"><i class="fa-solid fa-arrow-left"></i> <span data-i18n="analyzer_ch_left">LEFT CHANNEL SPECTRUM</span></span>
+                        <span style="font-size: 0.74rem; font-family: monospace; color: var(--text-dim);" id="analyzer-l-stats">Peak: 0 | Mag: 0 | DC: 0</span>
+                    </div>
+                    <div class="spectrum-container" id="spectrum-left-box">
+                        <!-- Spectrum Bars dynamically generated by JS -->
+                    </div>
+                </div>
+
+                <!-- RIGHT CHANNEL SPECTRUM -->
+                <div style="margin-top: 16px;">
+                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
+                        <span style="font-size: 0.82rem; font-weight: 700; color: #f59e0b;"><i class="fa-solid fa-arrow-right"></i> <span data-i18n="analyzer_ch_right">RIGHT CHANNEL SPECTRUM</span></span>
+                        <span style="font-size: 0.74rem; font-family: monospace; color: var(--text-dim);" id="analyzer-r-stats">Peak: 0 | Mag: 0 | DC: 0</span>
+                    </div>
+                    <div class="spectrum-container" id="spectrum-right-box">
+                        <!-- Spectrum Bars dynamically generated by JS -->
+                    </div>
+                </div>
+
+                <!-- STEREO VU METERS & PEAK INDICATORS -->
+                <div style="margin-top: 20px; padding: 14px; background: rgba(0, 0, 0, 0.4); border-radius: 10px; border: 1px solid var(--border-color);">
+                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;">
+                        <span style="font-size: 0.8rem; font-weight: 700; color: var(--text-main);"><i class="fa-solid fa-sliders"></i> <span data-i18n="analyzer_vu_title">Stereo VU & Peak Dynamics</span></span>
+                        <span class="badge" id="analyzer-clip-badge" style="background: rgba(239, 68, 68, 0.2); border-color: rgba(239, 68, 68, 0.4); color: #ef4444; display: none;"><i class="fa-solid fa-triangle-exclamation"></i> CLIP DETECTED</span>
+                    </div>
+                    
+                    <div class="vu-meter-box">
+                        <span class="vu-meter-label" style="color: #00e5ff;">L</span>
+                        <div class="vu-meter-track">
+                            <div class="vu-meter-bar left" id="vu-meter-bar-l" style="width: 0%;"></div>
+                        </div>
+                        <span class="vu-meter-val" id="vu-val-l">0%</span>
+                    </div>
+
+                    <div class="vu-meter-box" style="margin-top: 8px;">
+                        <span class="vu-meter-label" style="color: #f59e0b;">R</span>
+                        <div class="vu-meter-track">
+                            <div class="vu-meter-bar right" id="vu-meter-bar-r" style="width: 0%;"></div>
+                        </div>
+                        <span class="vu-meter-val" id="vu-val-r">0%</span>
+                    </div>
+
+                    <!-- STEREO BALANCE BAR -->
+                    <div style="margin-top: 12px; display: flex; align-items: center; gap: 10px;">
+                        <span style="font-size: 0.72rem; color: var(--text-dim); width: 40px;">L 100%</span>
+                        <div style="flex: 1; height: 6px; background: rgba(255, 255, 255, 0.08); border-radius: 3px; position: relative; overflow: hidden;">
+                            <div id="analyzer-balance-dot" style="position: absolute; top: 0; left: 50%; width: 12px; height: 6px; background: var(--accent); border-radius: 2px; transform: translateX(-50%); transition: left 0.1s ease-out;"></div>
+                        </div>
+                        <span style="font-size: 0.72rem; color: var(--text-dim); width: 40px; text-align: right;">100% R</span>
+                    </div>
+                </div>
+            </div>
+        </div> <!-- /#analyzer-tab-spectrum -->
+
+        <!-- ANALYZER TAB 2: ENGINE & MODE -->
+        <div id="analyzer-tab-engine" class="analyzer-tab-content">
+            <!-- CARD 1: ANALYZER MODE & CONFIGURATION -->
+            <div class="card" style="grid-column: 1 / -1;">
+                <div class="card-header">
+                    <div class="card-title"><i class="fa-solid fa-gear"></i> <span data-i18n="analyzer_cfg_title">Analyzer Mode & Engine</span></div>
+                    <span class="badge" id="analyzer-engine-badge">KissFFT 16</span>
+                </div>
+                <div class="stat-row">
+                    <span class="stat-label"><i class="fa-solid fa-display"></i> <span data-i18n="analyzer_mode_label">Visualization Mode</span></span>
+                    <div class="btn-group">
+                        <button class="btn" id="btn-ana-mode-fft" onclick="sendAmpCmd('ana-mode fft')">FFT</button>
+                        <button class="btn" id="btn-ana-mode-vu" onclick="sendAmpCmd('ana-mode vu')">VU</button>
+                        <button class="btn" id="btn-ana-mode-off" onclick="sendAmpCmd('ana-mode off')">Off</button>
+                    </div>
+                </div>
+                <div class="stat-row">
+                    <span class="stat-label"><i class="fa-solid fa-bars-staggered"></i> <span data-i18n="analyzer_bands_label">FFT Bands</span></span>
+                    <select class="custom-select" id="analyzer-bands-select" onchange="setAnalyzerBandsCount(this.value)" style="max-width: 140px;">
+                        <option value="8">8 Bands</option>
+                        <option value="16" selected>16 Bands</option>
+                        <option value="32">32 Bands</option>
+                        <option value="64">64 Bands</option>
+                    </select>
+                </div>
+                <div class="stat-row">
+                    <span class="stat-label"><i class="fa-solid fa-stopwatch"></i> <span data-i18n="analyzer_dormancy_title">Dormancy Behavior</span></span>
+                    <span class="stat-val" style="color: var(--accent-green); font-size: 0.76rem;" data-i18n="analyzer_dormancy_desc">Active in Runtime Only (0% Load in Standby/Init)</span>
+                </div>
+                <div style="margin-top: 14px;">
+                    <button class="btn btn-primary" style="width: 100%;" onclick="sendAmpCmd('calibrate')">
+                        <i class="fa-solid fa-compass-drafting"></i> <span data-i18n="analyzer_btn_calibrate">Calibrate ADC Zero-Bias</span>
+                    </button>
+                </div>
+            </div>
+        </div> <!-- /#analyzer-tab-engine -->
+
+        <!-- ANALYZER TAB 3: SENSITIVITY & NOISE GATES -->
+        <div id="analyzer-tab-tuning" class="analyzer-tab-content">
+            <!-- CARD 2: REAL-TIME GAIN & NOISE GATE MULTIPLIERS -->
+            <div class="card" style="grid-column: 1 / -1;">
+                <div class="card-header">
+                    <div class="card-title"><i class="fa-solid fa-sliders"></i> <span data-i18n="analyzer_tuning_title">Sensitivity & Noise Gates</span></div>
+                    <span class="badge" data-i18n="analyzer_tuning_badge">Hardware DSP</span>
+                </div>
+                <div class="stat-row">
+                    <span class="stat-label"><i class="fa-solid fa-arrow-left"></i> <span data-i18n="analyzer_gain_l">Left Gain</span></span>
+                    <div style="display: flex; gap: 8px; align-items: center; width: 60%; max-width: 220px;">
+                        <input type="range" class="volume-slider" id="analyzer-gain-l-slider" min="0.2" max="4.0" step="0.1" value="1.0" oninput="document.getElementById('analyzer-gain-l-num').innerText = parseFloat(this.value).toFixed(1) + 'x'" onchange="sendAmpCmd('l-gain ' + this.value)" style="flex: 1;">
+                        <span id="analyzer-gain-l-num" style="width: 36px; font-family: monospace; font-size: 0.82rem; text-align: right;">1.0x</span>
+                    </div>
+                </div>
+                <div class="stat-row">
+                    <span class="stat-label"><i class="fa-solid fa-arrow-right"></i> <span data-i18n="analyzer_gain_r">Right Gain</span></span>
+                    <div style="display: flex; gap: 8px; align-items: center; width: 60%; max-width: 220px;">
+                        <input type="range" class="volume-slider" id="analyzer-gain-r-slider" min="0.2" max="4.0" step="0.1" value="1.0" oninput="document.getElementById('analyzer-gain-r-num').innerText = parseFloat(this.value).toFixed(1) + 'x'" onchange="sendAmpCmd('r-gain ' + this.value)" style="flex: 1;">
+                        <span id="analyzer-gain-r-num" style="width: 36px; font-family: monospace; font-size: 0.82rem; text-align: right;">1.0x</span>
+                    </div>
+                </div>
+                <div class="stat-row">
+                    <span class="stat-label"><i class="fa-solid fa-filter"></i> <span data-i18n="analyzer_noise_l">Left Noise Gate</span></span>
+                    <div style="display: flex; gap: 8px; align-items: center; width: 60%; max-width: 220px;">
+                        <input type="range" class="volume-slider" id="analyzer-noise-l-slider" min="0" max="255" value="0" oninput="document.getElementById('analyzer-noise-l-num').innerText = this.value" onchange="sendAmpCmd('l-noise ' + this.value)" style="flex: 1;">
+                        <span id="analyzer-noise-l-num" style="width: 36px; font-family: monospace; font-size: 0.82rem; text-align: right;">0</span>
+                    </div>
+                </div>
+                <div class="stat-row">
+                    <span class="stat-label"><i class="fa-solid fa-filter"></i> <span data-i18n="analyzer_noise_r">Right Noise Gate</span></span>
+                    <div style="display: flex; gap: 8px; align-items: center; width: 60%; max-width: 220px;">
+                        <input type="range" class="volume-slider" id="analyzer-noise-r-slider" min="0" max="255" value="0" oninput="document.getElementById('analyzer-noise-r-num').innerText = this.value" onchange="sendAmpCmd('r-noise ' + this.value)" style="flex: 1;">
+                        <span id="analyzer-noise-r-num" style="width: 36px; font-family: monospace; font-size: 0.82rem; text-align: right;">0</span>
+                    </div>
+                </div>
+                <div class="stat-row">
+                    <span class="stat-label"><i class="fa-solid fa-microchip"></i> <span>ADC Bias Divider L (GPIO 34)</span></span>
+                    <span class="stat-val" id="ana-dc-bias-l-val" style="color: var(--accent-cyan); font-family: monospace; font-weight: 700;">-- V (Raw: --)</span>
+                </div>
+                <div class="stat-row">
+                    <span class="stat-label"><i class="fa-solid fa-microchip"></i> <span>ADC Bias Divider R (GPIO 39)</span></span>
+                    <span class="stat-val" id="ana-dc-bias-r-val" style="color: var(--accent-cyan); font-family: monospace; font-weight: 700;">-- V (Raw: --)</span>
+                </div>
+                <div style="margin-top: 14px;">
+                    <button class="btn" style="width: 100%;" onclick="sendAmpJson({type:'analyzer',cmd:'set_params',reset:true})">
+                        <i class="fa-solid fa-arrow-rotate-left"></i> <span data-i18n="analyzer_btn_reset_tuning">Reset Sensitivity to Defaults</span>
+                    </button>
+                </div>
+            </div>
+        </div> <!-- /#analyzer-tab-tuning -->
+    </div> <!-- /#view-analyzer -->
+
+    <!-- DASHBOARD FOOTER WITH LOGOUT -->
+    <div style="display: flex; justify-content: space-between; align-items: center; padding: 14px 20px; margin-bottom: 30px; background: rgba(0, 0, 0, 0.35); border-radius: 12px; border: 1px solid rgba(255, 255, 255, 0.06); flex-wrap: wrap; gap: 12px;">
+        <div style="font-size: 0.78rem; color: var(--text-dim);">
+            <i class="fa-solid fa-shield-halved" style="color: var(--accent-cyan); margin-right: 6px;"></i>
+            <span data-i18n="footer_auth_info">Jacktor Audio Framework • Authenticated as <strong>root</strong></span>
+        </div>
+        <button class="btn btn-logout" onclick="handleLogout()" style="padding: 7px 18px;">
+            <i class="fa-solid fa-right-from-bracket"></i> <span data-i18n="btn_logout">Logout</span>
+        </button>
+    </div>
+
+    </main> <!-- /.main-content -->
+    </div> <!-- /#dashboard-container -->
+
+    <!-- DANGER ACTION PASSWORD CONFIRMATION MODAL -->
+    <div id="modal-danger-confirm" class="modal-backdrop">
+        <div class="modal-dialog" style="border-top: 3px solid #ef4444;">
+            <div class="modal-header">
+                <div style="display: flex; align-items: center; gap: 8px;">
+                    <i class="fa-solid fa-triangle-exclamation" style="color: #ef4444; font-size: 1.2rem;"></i>
+                    <h3 id="danger-confirm-title" style="margin: 0; font-size: 0.95rem; color: #fff; font-weight: 700;">Konfirmasi Keamanan</h3>
+                </div>
+                <button class="modal-close-btn" onclick="closeDangerConfirmModal()"><i class="fa-solid fa-xmark"></i></button>
+            </div>
+            <div style="padding: 18px 20px;">
+                <p id="danger-confirm-desc" style="color: var(--text-dim); font-size: 0.84rem; line-height: 1.5; margin-bottom: 16px;">
+                    Tindakan ini berbahaya dan akan mereset hardware amplifier.
+                </p>
+                <div style="margin-bottom: 10px;">
+                    <label style="display: block; font-size: 0.78rem; font-weight: 600; color: #fff; margin-bottom: 6px;">
+                        <i class="fa-solid fa-key" style="color: var(--accent-cyan); margin-right: 4px;"></i> Masukkan Password Sistem (root):
+                    </label>
+                    <div style="position: relative;">
+                        <input type="password" id="danger-confirm-pass" class="cmd-input" placeholder="Password root..." style="width: 100%; padding: 8px 36px 8px 12px; font-size: 0.88rem; box-sizing: border-box;" onkeydown="if(event.key==='Enter') executeDangerAction()">
+                        <button type="button" class="btn-toggle-eye" onclick="togglePasswordVisibility('danger-confirm-pass', this)" style="position: absolute; right: 8px; top: 50%; transform: translateY(-50%); background: none; border: none; color: var(--text-dim); cursor: pointer; padding: 4px;">
+                            <i class="fa-solid fa-eye"></i>
+                        </button>
+                    </div>
+                    <div id="danger-confirm-error" style="color: #f87171; font-size: 0.78rem; margin-top: 8px; display: none;">
+                        <i class="fa-solid fa-circle-exclamation"></i> Password salah! Tindakan dibatalkan.
+                    </div>
+                </div>
+            </div>
+            <div style="display: flex; justify-content: flex-end; gap: 10px; padding: 12px 20px; border-top: 1px solid rgba(255,255,255,0.06); background: rgba(0,0,0,0.2);">
+                <button class="btn" onclick="closeDangerConfirmModal()">Batal</button>
+                <button class="btn btn-danger" id="btn-danger-confirm-submit" onclick="executeDangerAction()">
+                    <i class="fa-solid fa-check"></i> <span id="danger-confirm-btn-text">Konfirmasi & Eksekusi</span>
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <div class="toast" id="toast">Notification</div>
+
+    <!-- External JavaScript Application & i18n -->
+    <script src="/i18n.js?v=2.0.5"></script>
+    <script src="/app.js?v=2.0.5"></script>
+
+</body>
+</html>

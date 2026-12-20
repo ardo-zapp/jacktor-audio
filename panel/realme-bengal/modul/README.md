@@ -44,7 +44,7 @@ All parameters, credentials, and persistent states are strictly consolidated und
 
 | File | Purpose & Function |
 | :--- | :--- |
-| **`config/auth.conf`** | Credentials for WebUI and SSH dashboard login (SHA-256 hashed). |
+| **`config/auth.conf`** | Credentials for WebUI and SSH login (gitignored; auto-generated on boot by `service.sh` with `chmod 600` if missing, and preserved on `tools/sync_module.py` syncs). |
 | **`config/session_token`** | Active session token for authenticated WebUI requests. |
 | **`config/cpu_profile`** | Active CPU governor profile (`performance` / `balanced`). |
 | **`config/resampler_mode`** | Global / fallback audio resampler mode (`highest` / `match_source`). |

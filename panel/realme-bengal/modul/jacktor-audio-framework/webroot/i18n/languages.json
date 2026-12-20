@@ -2,13 +2,13 @@
   {
     "code": "id",
     "name": "Bahasa Indonesia",
-    "flag": "🇮🇩",
+    "flag": "ID",
     "file": "id.json"
   },
   {
     "code": "en",
     "name": "English",
-    "flag": "🇬🇧",
+    "flag": "EN",
     "file": "en.json"
   }
 ]

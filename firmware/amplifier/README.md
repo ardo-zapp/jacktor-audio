@@ -20,7 +20,7 @@ This directory contains the firmware source code for the dedicated Electronic Co
   - Before reaching the critical Over-Temperature Protection (OTP 85°C) trip threshold, *Thermal Throttling* forces the fan to 100% at 75°C to arrest thermal runaway without interrupting audio.
   - In standby mode, residual heat dissipation runs dynamically until the heatsink cools below threshold, at which point the fan stops completely.
 - **4-Channel High-Precision Voltage Monitoring (ADS1115 I2C `0x48`)**:
-  - **Channel 0**: SMPS 65V Rail (under-voltage cutoff at 50.0V, recovery at 52.0V).
+  - **Channel 0**: SMPS 65V Rail (under-voltage cutoff at 50.0V, recovery at 52.0V; over-voltage soft trip at 80.0V, hard trip at 85.0V; nominal divider scale `SMPS_VOLT_CAL_SCALE = 1.0f`).
   - **Channel 1**: Standby Rail (continuous 4.3V – 12V; protected from triggering false UVLO alarms).
   - **Channel 2**: Logic 3.3V VDD Rail.
   - **Channel 3**: System 5.0V Rail.
@@ -28,11 +28,12 @@ This directory contains the firmware source code for the dedicated Electronic Co
   - Monotonic epoch counter advanced directly by the physical falling edge of the DS3231 RTC 1 Hz SQW pin (GPIO 36).
   - Drives the TM1637 4-digit 7-segment display clock colon (`:`) strictly on hardware pulses (500ms ON / 500ms OFF) with zero timer drift or microsecond jitter.
 - **Speaker Protector Stability**:
-  - Monitors the speaker protection board status (GPIO 35 optocoupler) with a 6-second stabilization grace period after speaker relay (GPIO 25) activation, avoiding false-positive DC trips during initial capacitor charging.
+  - Monitors the speaker protection board status (GPIO 35 optocoupler) with a 10-second stabilization grace period (+500 ms runtime fault margin) after speaker relay (GPIO 25) activation, avoiding false-positive DC trips during initial capacitor charging.
 - **QCC5125 Bluetooth Co-Processor & Low-Noise RF**:
-  - QCC5125 uses the standby/logic rail shared with the ESP32, independent of the 65 V SMPS. GPIO 4 follows Bluetooth enable and idle policy. GPIO 23 is active high. Repeated blinking selects AUX and a steady LED for three full blink periods selects BT.
-  - Real-time power detection on GPIO 5 (`QCC_PWR_DETECT_PIN`). If LOW, the GAIA SPP connection aborts immediately (`E-04`).
-  - Dynamic TX power management: high RF power during pairing/handshake, automatically attenuated to low-noise power (-12 dBm to -6 dBm) after 3 seconds of connection stability to eliminate analog floor noise.
+  - `GPIO 4` (`BT_ENABLE_PIN`) is strictly `LOW` in `STANDBY` or on any `SETUP_FAIL` / runtime fault, and stays continuously `HIGH` while `RUNNING` (no idle auto-off or permanent lockout) with automatic `GPIO 5` recovery pulse if QCC5125 drops out.
+  - Real-time power detection on GPIO 5 (`QCC_PWR_DETECT_PIN`). If LOW during Step 5 startup/connection, the GAIA SPP attempt fails (`E-04`) and retries automatically while running.
+  - Bluetooth target name, MAC, SCN, and optional SPP PIN (`QCC_BT_SPP_PIN`; set `""` if the QCC5125 does not require a PIN) are centralized in `include/config.h` and can be overridden via gitignored `include/config_local.h`.
+  - Dynamic TX power management: high RF power during pairing/handshake, automatically attenuated to low-noise power (-12 dBm to -9 dBm) after 3 seconds of connection stability to eliminate analog floor noise.
 
 ---
 
@@ -76,12 +77,40 @@ The ECU communicates asynchronously with the Android Control Panel strictly at *
 
 UART0 carries newline-delimited records. A command acknowledgement can report failure. Check `ack.ok` before updating controls. The `get_commands` response contains one category per frame with zero-based `index` and `total`. See [fault handling](../../docs/ERROR_CODES.md).
 
-The DS18B20 worker starts a conversion, waits at least 800 ms and publishes role-specific readings. A failed or expired reading forces full fan duty. The RTC is excluded from thermal protection. The `temp_roles` NVS blob stores all three ROMs together, with legacy per-role keys read on first use.
-
+The DS18B20 worker starts a conversion, waits at least 800 ms, guards against power-on-reset `85 °C` spikes, and keeps the last valid reading across up to 4 consecutive read misses / 6-second TTL before reporting a sensor failure (forcing full fan duty). The RTC is excluded from thermal protection. The `temp_roles` NVS blob stores all three ROMs together, with legacy per-role keys read on first use. Boot self-test runs a clean **5-step** sequence (no dummy audio input relay step).
 
 ---
 
-## 4. Compilation & Flashing
+## 4. Directory Structure & Local Configuration
+
+```text
+firmware/amplifier/
+├── include/
+│   ├── config.h           # Central hardware, sensor, SMPS, and QCC5125 configuration
+│   ├── config_local.h     # Optional gitignored local overrides (__has_include)
+│   ├── main.h
+│   ├── comms/             # comms.h, comms_handlers.h, comms_internal.h, comms_telemetry.h
+│   ├── driver/            # analyzer.h, buzzer.h, FFT.h, gaia.h, sensors.h, tm1637.h, kissfft/
+│   ├── power/             # power.h, power_fault.h, power_hw.h
+│   └── state/             # protection_limits.h, state.h, status_lock.h
+├── src/
+│   ├── CMakeLists.txt
+│   ├── idf_component.yml
+│   ├── main.cpp
+│   ├── comms/             # UART/JSON handlers and telemetry framing
+│   ├── driver/            # Hardware drivers & KissFFT implementation
+│   ├── power/             # power.cpp, power_fault.cpp, power_hw.cpp
+│   └── state/             # 5-step boot FSM and safety protections
+├── partitions/
+│   └── jacktor_audio_factory.csv
+└── test/                  # Host unit tests & mocks
+```
+
+To override private or board-specific macros (`QCC_BT_*`, `DS18B20_ADDR_*`, `R1_OHMS` / `R2_OHMS`, `SMPS_VOLT_CAL_SCALE`, `V_STBY_OFFSET_V`) without editing tracked files, create `include/config_local.h` (gitignored).
+
+---
+
+## 5. Compilation & Flashing
 
 ```bash
 # Build firmware binary:

@@ -557,7 +557,7 @@ void powerTick(uint32_t now) {
 #if FEAT_SPK_PROTECT_ENABLE
   if (spkHwOn && !protectFaultLatched &&
       !(powerIsInitializing() && stateSelfTestGetCurrentStep() == 4) &&
-      now - powerHwSpeakerOnSince() >= SPK_PROTECT_ARM_MS) {
+      now - powerHwSpeakerOnSince() >= (SPK_PROTECT_ARM_MS + SPK_PROTECT_GRACE_MS)) {
     if (!powerHwReadSpkProtect()) {
       powerHwSetSpeakerPins(false);
       spkHwOn = false;

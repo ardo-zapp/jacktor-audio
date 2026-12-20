@@ -32,15 +32,16 @@
 #include <sys/wait.h>
 #include <netinet/tcp.h>
 #include <poll.h>
+#include "../jacktor_defaults.h"
 
-#define MODDIR "/data/adb/modules/jacktor-audio-framework"
-#define CONF_DIR MODDIR "/config"
-#define AUTH_CONF CONF_DIR "/auth.conf"
-#define SSH_AUTH_CONF "/data/adb/ssh/auth.conf"
+#define MODDIR JACKTOR_MODULE_DIR
+#define CONF_DIR JACKTOR_CONF_DIR
+#define AUTH_CONF JACKTOR_AUTH_CONF
+#define SSH_AUTH_CONF JACKTOR_SSH_AUTH_CONF
 #define TOKEN_FILE CONF_DIR "/session_token"
-#define SERIAL_BRIDGE_TCP_HOST "127.0.0.1"
-#define SERIAL_BRIDGE_TCP_PORT 7777
-#define SERIAL_BRIDGE_UNIX_SOCK "/data/local/tmp/jacktor_telemetry.sock"
+#define SERIAL_BRIDGE_TCP_HOST JACKTOR_DEFAULT_BRIDGE_HOST
+#define SERIAL_BRIDGE_TCP_PORT JACKTOR_DEFAULT_BRIDGE_PORT
+#define SERIAL_BRIDGE_UNIX_SOCK JACKTOR_DEFAULT_UNIX_SOCK
 #define TELEMETRY_CACHE "/data/local/tmp/amp_telemetry.json"
 #define WEBROOT MODDIR "/webroot"
 
@@ -374,8 +375,8 @@ static int send_amp_command(const char *cmd_str, char *resp_out, size_t max_resp
 /* Authentication Helpers                                                     */
 /* -------------------------------------------------------------------------- */
 static void get_system_credentials(char *user, size_t max_u, char *pass, size_t max_p) {
-    if (user && max_u > 0) strncpy(user, "root", max_u);
-    if (pass && max_p > 0) strncpy(pass, "furry2026", max_p);
+    if (user && max_u > 0) strncpy(user, JACKTOR_DEFAULT_USER, max_u);
+    if (pass && max_p > 0) strncpy(pass, JACKTOR_DEFAULT_PASSWORD, max_p);
 
     const char *cfg_path = access(AUTH_CONF, R_OK) == 0 ? AUTH_CONF : (access(SSH_AUTH_CONF, R_OK) == 0 ? SSH_AUTH_CONF : NULL);
     if (!cfg_path) return;
@@ -713,12 +714,12 @@ static void get_serial_bridge_info(char *json_out, size_t max_len) {
     }
 
     int enabled = 1;
-    char hw_port[128] = "/dev/ttyUSB0";
-    int baud = 921600;
+    char hw_port[128] = JACKTOR_DEFAULT_TTY_PORT;
+    int baud = JACKTOR_DEFAULT_BAUD;
     char mode[64] = "tcp_pty";
-    int tcp_port = 7777;
-    char pty_link[128] = "/dev/ttyESP";
-    char unix_sock[128] = "/data/local/tmp/jacktor_telemetry.sock";
+    int tcp_port = JACKTOR_DEFAULT_BRIDGE_PORT;
+    char pty_link[128] = JACKTOR_DEFAULT_PTY_LINK;
+    char unix_sock[128] = JACKTOR_DEFAULT_UNIX_SOCK;
 
     FILE *cfp = fopen(CONF_DIR "/serial_bridge.conf", "r");
     if (cfp) {
@@ -1345,9 +1346,9 @@ static void handle_action_languages(void) {
                     else snprintf(name, sizeof(name), "%s", code);
                 }
                 if (!flag[0]) {
-                    if (strcmp(code, "id") == 0) snprintf(flag, sizeof(flag), "🇮🇩");
-                    else if (strcmp(code, "en") == 0) snprintf(flag, sizeof(flag), "🇬🇧");
-                    else snprintf(flag, sizeof(flag), "🌐");
+                    if (strcmp(code, "id") == 0) snprintf(flag, sizeof(flag), "ID");
+                    else if (strcmp(code, "en") == 0) snprintf(flag, sizeof(flag), "EN");
+                    else snprintf(flag, sizeof(flag), "LANG");
                 }
 
                 char safe_name[128];
@@ -1364,12 +1365,14 @@ static void handle_action_languages(void) {
 
     // Fallback if no files found
     if (count == 0) {
-        printf("{\"code\":\"id\",\"name\":\"Bahasa Indonesia\",\"flag\":\"🇮🇩\",\"file\":\"id.json\"},"
-               "{\"code\":\"en\",\"name\":\"English\",\"flag\":\"🇬🇧\",\"file\":\"en.json\"}");
+        printf("{\"code\":\"id\",\"name\":\"Bahasa Indonesia\",\"flag\":\"ID\",\"file\":\"id.json\"},"
+               "{\"code\":\"en\",\"name\":\"English\",\"flag\":\"EN\",\"file\":\"en.json\"}");
     }
 
     printf("]}\n");
 }
+
+static void flash_progress_json(char *out, size_t cap);
 
 static void handle_action_status(void) {
     long long otg_switch = 0, otg_online = 0, voltage_now = 0, real_cap = 100;
@@ -1698,6 +1701,9 @@ static void handle_action_status(void) {
     printf("  \"fixed_sample_rate\": \"%s\",\n", fixed_rate);
     printf("  \"usb_ext_count\": %d,\n", ext_usb_count);
     printf("  \"usb_devices_list\": [%s],\n", usb_list_json);
+    char flash_prog_buf[8192];
+    flash_progress_json(flash_prog_buf, sizeof(flash_prog_buf));
+    printf("  \"flash_progress\": %s,\n", flash_prog_buf);
     printf("  \"ssh\": {\n");
     printf("    \"running\": %d,\n", ssh_running);
     printf("    \"pid\": %d,\n", ssh_pid);
@@ -1730,11 +1736,160 @@ static void handle_action_status(void) {
 /* -------------------------------------------------------------------------- */
 /* Realtime Flash & Upload & Telemetry Streaming Handlers                     */
 /* -------------------------------------------------------------------------- */
+#define FLASH_RAM_BASE "/tmp"
+#define FLASH_LOCK_FILE "/tmp/jacktor_flashing.lock"
+#define FLASH_STATUS_FILE "/tmp/jacktor_flash_status.json"
+#define FLASH_LOG_FILE "/tmp/jacktor_flash_live.log"
+
 static char transaction[64];
 static int staging_path(char *dir, size_t cap) {
     if (strlen(transaction) != 32 || strspn(transaction,"0123456789abcdef") != 32) return 0;
-    snprintf(dir, cap, "/data/adb/jacktor-upload-%s", transaction);
+    snprintf(dir, cap, FLASH_RAM_BASE "/jacktor-upload-%s", transaction);
     return 1;
+}
+
+static void cleanup_staging_dir(const char *dir) {
+    if (!dir || !dir[0]) return;
+    DIR *dp = opendir(dir);
+    if (dp) {
+        struct dirent *de;
+        char fpath[512];
+        while ((de = readdir(dp)) != NULL) {
+            if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) continue;
+            snprintf(fpath, sizeof(fpath), "%s/%s", dir, de->d_name);
+            unlink(fpath);
+        }
+        closedir(dp);
+    }
+    rmdir(dir);
+}
+
+static void cleanup_stale_ram_uploads(const char *keep_basename) {
+    DIR *dp = opendir(FLASH_RAM_BASE);
+    if (!dp) return;
+    int lock_active = (access(FLASH_LOCK_FILE, F_OK) == 0);
+    time_t now = time(NULL);
+    struct dirent *de;
+    char full[512];
+    while ((de = readdir(dp)) != NULL) {
+        if (strncmp(de->d_name, "jacktor-upload-", 15) != 0) continue;
+        if (keep_basename && strcmp(de->d_name, keep_basename) == 0) continue;
+        snprintf(full, sizeof(full), FLASH_RAM_BASE "/%s", de->d_name);
+        struct stat st;
+        if (lstat(full, &st) == 0 && S_ISDIR(st.st_mode)) {
+            long age = (long)(now - st.st_mtime);
+            if ((!lock_active && age >= 10) || age >= 600) {
+                cleanup_staging_dir(full);
+            }
+        }
+    }
+    closedir(dp);
+}
+
+static void flash_log_append(const char *raw_line) {
+    if (!raw_line) return;
+    char clean[256];
+    size_t j = 0;
+    for (size_t i = 0; raw_line[i] != '\0' && j < sizeof(clean) - 1; ++i) {
+        unsigned char ch = (unsigned char)raw_line[i];
+        if (ch == '\r' || ch == '\n') continue;
+        if (ch < 32 || ch == 127) continue;
+        clean[j++] = (char)ch;
+    }
+    while (j > 0 && clean[j - 1] == ' ') --j;
+    clean[j] = '\0';
+    if (j == 0) return;
+
+    FILE *fp = fopen(FLASH_LOG_FILE, "a");
+    if (!fp) return;
+    fprintf(fp, "%s\n", clean);
+    fclose(fp);
+    chmod(FLASH_LOG_FILE, 0644);
+}
+
+static void flash_status_write(int active, const char *phase, const char *file, int percent, const char *detail) {
+    if (percent < 0) percent = 0;
+    if (percent > 100) percent = 100;
+    char safe_phase[64], safe_file[128], safe_detail[512];
+    json_escape(phase ? phase : "idle", safe_phase, sizeof(safe_phase));
+    json_escape(file ? file : "", safe_file, sizeof(safe_file));
+    json_escape(detail ? detail : "", safe_detail, sizeof(safe_detail));
+
+    char tmp_path[128];
+    snprintf(tmp_path, sizeof(tmp_path), "%s.tmp.%d", FLASH_STATUS_FILE, (int)getpid());
+    FILE *fp = fopen(tmp_path, "w");
+    if (!fp) return;
+    fprintf(fp,
+        "{\"active\":%s,\"phase\":\"%s\",\"file\":\"%s\",\"percent\":%d,\"detail\":\"%s\",\"updated_sec\":%ld}",
+        active ? "true" : "false",
+        safe_phase,
+        safe_file,
+        percent,
+        safe_detail,
+        (long)time(NULL));
+    fclose(fp);
+    chmod(tmp_path, 0644);
+    rename(tmp_path, FLASH_STATUS_FILE);
+}
+
+static void flash_progress_json(char *out, size_t cap) {
+    if (!out || cap < 128) return;
+    char sbuf[1024] = "";
+    if (read_file_str(FLASH_STATUS_FILE, sbuf, sizeof(sbuf)) != 0 || sbuf[0] != '{') {
+        snprintf(out, cap, "{\"active\":false,\"phase\":\"idle\",\"file\":\"\",\"percent\":0,\"detail\":\"\",\"logs\":[]}");
+        return;
+    }
+
+    int is_active = (strstr(sbuf, "\"active\":true") != NULL);
+    long updated_sec = 0;
+    char *up = strstr(sbuf, "\"updated_sec\":");
+    if (up) updated_sec = atol(up + 14);
+    if (!is_active && updated_sec > 0 && (long)(time(NULL) - updated_sec) >= 5) {
+        unlink(FLASH_STATUS_FILE);
+        unlink(FLASH_LOG_FILE);
+        snprintf(out, cap, "{\"active\":false,\"phase\":\"idle\",\"file\":\"\",\"percent\":0,\"detail\":\"\",\"logs\":[]}");
+        return;
+    }
+
+    /* Strip trailing '}' from status JSON so we can append "logs":[...] */
+    size_t sl = strlen(sbuf);
+    while (sl > 0 && (sbuf[sl - 1] == '\r' || sbuf[sl - 1] == '\n' || sbuf[sl - 1] == ' ')) sbuf[--sl] = '\0';
+    if (sl == 0 || sbuf[sl - 1] != '}') {
+        snprintf(out, cap, "{\"active\":false,\"phase\":\"idle\",\"file\":\"\",\"percent\":0,\"detail\":\"\",\"logs\":[]}");
+        return;
+    }
+    sbuf[sl - 1] = '\0';
+
+    /* Read last 40 non-empty lines from FLASH_LOG_FILE */
+    char lines[40][224];
+    int count = 0;
+    FILE *lfp = fopen(FLASH_LOG_FILE, "r");
+    if (lfp) {
+        char line[256];
+        while (fgets(line, sizeof(line), lfp)) {
+            size_t len = strlen(line);
+            while (len > 0 && (line[len - 1] == '\r' || line[len - 1] == '\n' || line[len - 1] == ' ')) line[--len] = '\0';
+            if (len == 0) continue;
+            if (count < 40) {
+                safe_copy(lines[count], line, sizeof(lines[count]));
+                count++;
+            } else {
+                for (int i = 1; i < 40; ++i) strcpy(lines[i - 1], lines[i]);
+                safe_copy(lines[39], line, sizeof(lines[39]));
+            }
+        }
+        fclose(lfp);
+    }
+
+    size_t off = (size_t)snprintf(out, cap, "%s,\"logs\":[", sbuf);
+    for (int i = 0; i < count && off < cap - 16; ++i) {
+        char esc[512];
+        json_escape(lines[i], esc, sizeof(esc));
+        int n = snprintf(out + off, cap - off, "%s\"%s\"", (i > 0 ? "," : ""), esc);
+        if (n < 0 || (size_t)n >= cap - off) break;
+        off += (size_t)n;
+    }
+    snprintf(out + off, cap - off, "]}");
 }
 
 static int rejected(void) {
@@ -1754,6 +1909,9 @@ static void handle_action_upload_file(const char *filename) {
         rejected();
         return;
     }
+    const char *base_name = strrchr(dir, '/');
+    cleanup_stale_ram_uploads(base_name ? base_name + 1 : NULL);
+
     const char *safe_fn = filename;
     const char *clen = getenv("CONTENT_LENGTH");
     long long total_len = clen ? atoll(clen) : 0;
@@ -1762,14 +1920,41 @@ static void handle_action_upload_file(const char *filename) {
         return;
     }
 
-    if (mkdir(dir,0700) && errno != EEXIST) { rejected(); return; }
+    if (strcmp(safe_fn, "bootloader.bin") == 0 || access(FLASH_STATUS_FILE, F_OK) != 0) {
+        unlink(FLASH_LOG_FILE);
+    }
+    int up_pct = strcmp(safe_fn, "bootloader.bin") == 0 ? 5 : (strcmp(safe_fn, "partitions.bin") == 0 ? 10 : 15);
+    char detail[160];
+    snprintf(detail, sizeof(detail), "Uploading %s to RAM (/tmp)...", safe_fn);
+    flash_status_write(1, "uploading", safe_fn, up_pct, detail);
+    snprintf(detail, sizeof(detail), "[UPLOAD] Receiving %s (%lld bytes) into RAM (/tmp)...", safe_fn, total_len);
+    flash_log_append(detail);
+
+    if (mkdir(dir,0700) && errno != EEXIST) {
+        flash_status_write(0, "error", safe_fn, 0, "Failed to create RAM staging dir");
+        flash_log_append("[UPLOAD-ERROR] Failed to create RAM staging directory");
+        rejected();
+        return;
+    }
     char dest_path[256], partial[280];
     snprintf(dest_path, sizeof(dest_path), "%s/%s", dir, safe_fn);
     snprintf(partial, sizeof(partial), "%s.part.XXXXXX", dest_path);
     int fd = mkstemp(partial);
-    if (fd < 0) { rejected(); return; }
+    if (fd < 0) {
+        cleanup_staging_dir(dir);
+        flash_status_write(0, "error", safe_fn, 0, "Failed to allocate RAM temp file");
+        rejected();
+        return;
+    }
     FILE *out_fp = fdopen(fd, "wb");
-    if (!out_fp) { close(fd); unlink(partial); rejected(); return; }
+    if (!out_fp) {
+        close(fd);
+        unlink(partial);
+        cleanup_staging_dir(dir);
+        flash_status_write(0, "error", safe_fn, 0, "Failed to open RAM temp file");
+        rejected();
+        return;
+    }
 
     sha256_ctx sctx;
     sha256_init(&sctx);
@@ -1794,10 +1979,15 @@ static void handle_action_upload_file(const char *filename) {
 
     if (failed || total_written != total_len || rename(partial, dest_path)) {
         unlink(partial);
+        cleanup_staging_dir(dir);
+        flash_status_write(0, "error", safe_fn, 0, "Upload failed or truncated");
+        flash_log_append("[UPLOAD-ERROR] Upload truncated; RAM staging cleaned.");
         printf("{\"success\":false,\"error\":\"Upload truncated\",\"expected\":%lld,\"received\":%lld}\n", total_len, total_written);
         return;
     }
 
+    snprintf(detail, sizeof(detail), "[UPLOAD] Stored %s in RAM (%lld bytes) [OK]", safe_fn, total_written);
+    flash_log_append(detail);
     printf("{\"success\":true,\"filename\":\"%s\",\"bytes\":%lld,\"sha256\":\"%s\"}\n", safe_fn, total_written, hash_hex);
 }
 
@@ -1821,6 +2011,8 @@ static void handle_action_flash_firmware(const char *port, int baud) {
     signal(SIGCHLD, SIG_DFL);
     char dir[128], path[196], cmd[1024];
     if (!staging_path(dir,sizeof(dir)) || strcmp(port,"/dev/ttyUSB0") || baud != 921600) {
+        flash_log_append("[JACKTOR-FLASH-ERROR] Invalid transaction, port or baud");
+        flash_status_write(0, "error", "ESP32", 0, "Invalid transaction, port or baud");
         puts("[JACKTOR-FLASH-ERROR] Invalid transaction, port or baud");
         return;
     }
@@ -1833,15 +2025,32 @@ static void handle_action_flash_firmware(const char *port, int baud) {
     }
     int has_boot = present[0], has_part = present[1];
     if (!present[2] || has_boot != has_part) {
+        cleanup_staging_dir(dir);
+        flash_log_append("[JACKTOR-FLASH-ERROR] Incomplete firmware transaction");
+        flash_status_write(0, "error", "ESP32", 0, "Incomplete firmware transaction");
         puts("[JACKTOR-FLASH-ERROR] Incomplete firmware transaction");
         return;
     }
-    const char *lock = "/data/local/tmp/jacktor_flashing.lock";
+    const char *lock = FLASH_LOCK_FILE;
     int lfd = open(lock, O_CREAT | O_WRONLY | O_EXCL | O_CLOEXEC, 0600);
-    if (lfd < 0) { puts("[JACKTOR-FLASH-ERROR] Flash lock unavailable"); return; }
+    if (lfd < 0) {
+        cleanup_staging_dir(dir);
+        flash_log_append("[JACKTOR-FLASH-ERROR] Flash lock unavailable");
+        flash_status_write(0, "error", "ESP32", 0, "Flash lock unavailable");
+        puts("[JACKTOR-FLASH-ERROR] Flash lock unavailable");
+        return;
+    }
     close(lfd);
+
+    flash_status_write(1, "flashing", "Preparing", 16, "Stopping serial-bridge & syncing ESP32...");
+    flash_log_append("[JACKTOR-FLASH] Preparing firmware flash from RAM (/tmp)...");
+    flash_log_append("[JACKTOR-FLASH] Stopping serial-bridge...");
+
     if (system("/data/adb/modules/jacktor-audio-framework/system/bin/serial-bridge stop >/dev/null 2>&1")) {
+        cleanup_staging_dir(dir);
         unlink(lock);
+        flash_log_append("[JACKTOR-FLASH-ERROR] Bridge stop failed");
+        flash_status_write(0, "error", "ESP32", 16, "Bridge stop failed");
         puts("[JACKTOR-FLASH-ERROR] Bridge stop failed");
         return;
     }
@@ -1854,10 +2063,12 @@ static void handle_action_flash_firmware(const char *port, int baud) {
 
     if (has_boot && has_part) {
         printf("[JACKTOR-FLASH] Flashing full image: bootloader (0x1000), partitions (0x8000), amplifier (0x10000)\n");
+        flash_log_append("[JACKTOR-FLASH] Flashing bootloader + partitions + amplifier @ 921600 bps");
         snprintf(cmd, sizeof(cmd), "%s -b %d -p %s flash 0x1000 %s/bootloader.bin 0x8000 %s/partitions.bin 0x10000 %s/amplifier.bin 2>&1",
                  esputil_bin, baud, port, dir, dir, dir);
     } else {
         printf("[JACKTOR-FLASH] Flashing app partition: amplifier (0x10000)\n");
+        flash_log_append("[JACKTOR-FLASH] Flashing amplifier @ 921600 bps");
         snprintf(cmd, sizeof(cmd), "%s -b %d -p %s flash 0x10000 %s/amplifier.bin 2>&1",
                  esputil_bin, baud, port, dir);
     }
@@ -1867,32 +2078,83 @@ static void handle_action_flash_firmware(const char *port, int baud) {
     if (!pfp) {
         printf("[JACKTOR-FLASH-ERROR] Failed to execute esputil flasher!\n");
         fflush(stdout);
-        unlink("/data/local/tmp/jacktor_flashing.lock");
+        cleanup_staging_dir(dir);
+        unlink(lock);
+        flash_log_append("[JACKTOR-FLASH-ERROR] Failed to execute esputil flasher!");
+        flash_status_write(0, "error", "ESP32", 16, "Failed to execute esputil flasher");
         system("/data/adb/modules/jacktor-audio-framework/system/bin/serial-bridge start >/dev/null 2>&1 &");
         return;
     }
 
     char chunk_buf[256];
+    char line_buf[512];
+    size_t line_len = 0;
+    int last_pct = 18;
+    const char *cur_file = "bootloader.bin";
     int pfd = fileno(pfp);
     ssize_t n;
     while ((n = read(pfd, chunk_buf, sizeof(chunk_buf) - 1)) > 0) {
         chunk_buf[n] = '\0';
         fwrite(chunk_buf, 1, n, stdout);
         fflush(stdout);
+
+        for (ssize_t i = 0; i < n; ++i) {
+            char ch = chunk_buf[i];
+            if (ch == '\r' || ch == '\n') {
+                if (line_len > 0) {
+                    line_buf[line_len] = '\0';
+                    flash_log_append(line_buf);
+
+                    if (strstr(line_buf, "bootloader.bin")) cur_file = "bootloader.bin";
+                    else if (strstr(line_buf, "partitions.bin")) cur_file = "partitions.bin";
+                    else if (strstr(line_buf, "amplifier.bin")) cur_file = "amplifier.bin";
+
+                    const char *lp = strrchr(line_buf, '(');
+                    if (lp) {
+                        int fpct = atoi(lp + 1);
+                        if (fpct >= 0 && fpct <= 100) {
+                            int overall = last_pct;
+                            if (strcmp(cur_file, "bootloader.bin") == 0) overall = 18 + (fpct * 7) / 100;
+                            else if (strcmp(cur_file, "partitions.bin") == 0) overall = 25 + (fpct * 5) / 100;
+                            else if (strcmp(cur_file, "amplifier.bin") == 0) overall = 30 + (fpct * 68) / 100;
+                            if (overall > last_pct) last_pct = overall;
+                            flash_status_write(1, "flashing", cur_file, last_pct, line_buf);
+                        }
+                    } else if (strstr(line_buf, "Erasing") || strstr(line_buf, "Written")) {
+                        flash_status_write(1, "flashing", cur_file, last_pct, line_buf);
+                    }
+                    line_len = 0;
+                }
+            } else if (line_len < sizeof(line_buf) - 1) {
+                line_buf[line_len++] = ch;
+            }
+        }
+    }
+    if (line_len > 0) {
+        line_buf[line_len] = '\0';
+        flash_log_append(line_buf);
     }
     int exit_code = pclose(pfp);
     int flash_ok = (exit_code == 0);
 
+    // Always clean up RAM staging directory immediately (success or failure)
+    cleanup_staging_dir(dir);
+    flash_log_append("[RAM-CLEAN] Temporary firmware files removed from RAM (/tmp).");
+
     // 3. Remove maintenance lock
-    unlink("/data/local/tmp/jacktor_flashing.lock");
+    unlink(lock);
 
     if (flash_ok) {
         printf("\n[JACKTOR-FLASH] Flashing completed successfully with status 0.\n");
         printf("[JACKTOR-FLASH] Restarting serial-bridge in standby...\n");
         fflush(stdout);
+        flash_log_append("[JACKTOR-FLASH] Restarting serial-bridge in standby...");
     } else {
         printf("\n[JACKTOR-FLASH-ERROR] Flashing exited with code %d.\n", exit_code);
         fflush(stdout);
+        char err_line[96];
+        snprintf(err_line, sizeof(err_line), "[JACKTOR-FLASH-ERROR] Flashing exited with code %d.", exit_code);
+        flash_log_append(err_line);
     }
 
     // 4. Restart serial bridge daemon
@@ -1900,13 +2162,11 @@ static void handle_action_flash_firmware(const char *port, int baud) {
     usleep(500000);
 
     if (flash_ok) {
-        for (int i=0; i<3; ++i) {
-            snprintf(path,sizeof(path),"%s/%s",dir,files[i]);
-            unlink(path);
-        }
-        rmdir(dir);
+        flash_log_append("[JACKTOR-FLASH-SUCCESS] Flash completed. Standby retained.");
+        flash_status_write(0, "done", "ESP32", 100, "Flash completed successfully");
         puts("[JACKTOR-FLASH-SUCCESS] Flash completed. Standby retained.");
     } else {
+        flash_status_write(0, "error", "ESP32", last_pct, "Flash failed");
         printf("[JACKTOR-FLASH-FAILED] Flash verification failed.\n");
     }
     fflush(stdout);
@@ -2175,6 +2435,12 @@ int main(int argc, char **argv) {
 
         if (strcmp(action, "upload_file") == 0) {
             handle_action_upload_file(filename);
+            return 0;
+        }
+        if (strcmp(action, "flash_status") == 0) {
+            char fp_buf[8192];
+            flash_progress_json(fp_buf, sizeof(fp_buf));
+            printf("{\"success\":true,\"flash_progress\":%s}\n", fp_buf);
             return 0;
         }
         if (strcmp(action, "languages") == 0 || strcmp(action, "get_languages") == 0) {

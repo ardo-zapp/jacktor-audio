@@ -29,8 +29,14 @@ TOOLS_DIR = Path(__file__).resolve().parent
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
+import jacktor_config
 from discover import discover_jacktor_panel, SshSession, verify_jacktor_ip
 from auth_client import JacktorApiClient
+from jacktor_config import (
+    DEFAULT_BAUD_RATE,
+    DEFAULT_HTTP_PORT,
+    DEFAULT_TTY_PORT,
+)
 
 # Add common PlatformIO binary directories to PATH (Cross-platform)
 path_additions = [
@@ -133,7 +139,7 @@ def probe_and_validate_amp(port, msg):
     try:
         ser = serial.Serial(
             port=port,
-            baudrate=921600,
+            baudrate=DEFAULT_BAUD_RATE,
             timeout=0.6,
             write_timeout=0.6,
             dsrdtr=False,
@@ -277,8 +283,20 @@ def run_upload():
         dest="upload_only",
         help="Upload pre-built binary only (skip compilation)"
     )
+    parser.add_argument(
+        "--profile",
+        choices=["realme-bengal", "universal", "bridge"],
+        default="realme-bengal",
+        help="Panel deployment profile (realme-bengal/universal: port 80, bridge: port 8080)"
+    )
 
     args = parser.parse_args()
+
+    cfg = jacktor_config.ensure_config(interactive=sys.stdin.isatty())
+    global DEFAULT_BAUD_RATE, DEFAULT_HTTP_PORT, DEFAULT_TTY_PORT
+    DEFAULT_BAUD_RATE = int(cfg.get("baud_rate", DEFAULT_BAUD_RATE))
+    DEFAULT_HTTP_PORT = 8080 if args.profile == "bridge" else int(cfg.get("http_port", DEFAULT_HTTP_PORT))
+    DEFAULT_TTY_PORT = cfg.get("tty_port", DEFAULT_TTY_PORT)
 
     pio_executable = find_pio_command()
     project_dir = os.path.join(os.path.dirname(__file__), "..", "firmware", "amplifier")
@@ -370,7 +388,7 @@ def run_upload():
             print(msg["aborting"])
             sys.exit(1)
 
-        print(f"[INFO] Menghubungkan ke Jacktor API pada Panel Android ({panel_ip}:80)...")
+        print(f"[INFO] Menghubungkan ke Jacktor API pada Panel Android ({panel_ip}:{DEFAULT_HTTP_PORT})...")
         client = JacktorApiClient.authenticate(host=panel_ip, interactive=True)
 
         # 1. Locate built binaries
@@ -413,8 +431,8 @@ def run_upload():
                 sys.exit(1)
 
         # 3. Trigger Real-Time Flash via Jacktor API Streaming
-        print("\n[INFO] Menjalankan proses flash firmware di ESP32 @ 921,600 bps secara real-time...")
-        flash_ok = client.flash_firmware(port="/dev/ttyUSB0", baud=921600)
+        print(f"\n[INFO] Menjalankan proses flash firmware di ESP32 @ {DEFAULT_BAUD_RATE:,} bps secara real-time...")
+        flash_ok = client.flash_firmware(port=DEFAULT_TTY_PORT, baud=DEFAULT_BAUD_RATE)
 
         if flash_ok:
             print(msg["upload_success"])

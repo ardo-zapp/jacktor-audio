@@ -45,7 +45,13 @@ CRED_FILE = CONFIG_DIR / "credentials.enc"
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
+import jacktor_config
 from discover import discover_jacktor_panel
+from jacktor_config import (
+    DEFAULT_HTTP_PORT,
+    DEFAULT_PASSWORD,
+    DEFAULT_USERNAME,
+)
 
 
 def _get_machine_key() -> bytes:
@@ -77,9 +83,19 @@ def _credential_cipher(salt):
 
 
 def _encrypt_data(plaintext: str) -> str:
-    salt = os.urandom(16)
-    token = _credential_cipher(salt).encrypt(plaintext.encode())
-    return "v3:" + base64.b64encode(salt + token).decode("ascii")
+    try:
+        salt = os.urandom(16)
+        token = _credential_cipher(salt).encrypt(plaintext.encode())
+        return "v3:" + base64.b64encode(salt + token).decode("ascii")
+    except ImportError:
+        key = _get_machine_key()
+        raw = plaintext.encode("utf-8")
+        keystream = hashlib.sha256(key + b":keystream").digest()
+        while len(keystream) < len(raw):
+            keystream += hashlib.sha256(key + keystream).digest()
+        cipher_bytes = bytes([b ^ k for b, k in zip(raw, keystream[:len(raw)])])
+        sig = hashlib.sha256(cipher_bytes + key).digest()[:8]
+        return base64.b64encode(sig + cipher_bytes).decode("ascii")
 
 
 def _decrypt_data(ciphertext: str) -> str:
@@ -112,19 +128,27 @@ class JacktorApiClient:
     Replaces SSH and direct TCP serial-bridge connections for secure, high-speed operations.
     """
 
-    def __init__(self, host: str = None, username: str = "root", password: str = None, token: str = None):
+    def __init__(self, host: str = None, username: str = DEFAULT_USERNAME, password: str = None, token: str = None):
         self.host = host
         self.username = username
         self.password = password
         self.token = token
         self._upload_id = os.urandom(16).hex()
-        self.port = 80
+        self.port = DEFAULT_HTTP_PORT
         self.base_url = f"http://{self.host}:{self.port}/cgi-bin/jacktor-api" if self.host else None
 
     @classmethod
     def load_saved_credentials(cls) -> dict:
+        defaults = {
+            "username": DEFAULT_USERNAME,
+            "password": DEFAULT_PASSWORD,
+        }
         if not CRED_FILE.is_file():
-            return {}
+            try:
+                cls.save_credentials(defaults)
+            except OSError:
+                pass
+            return defaults
         try:
             content = CRED_FILE.read_text().strip()
             dec = _decrypt_data(content)
@@ -136,7 +160,11 @@ class JacktorApiClient:
                     pass
             return creds
         except Exception:
-            return {}
+            try:
+                cls.save_credentials(defaults)
+            except OSError:
+                pass
+            return defaults
 
     @classmethod
     def save_credentials(cls, data: dict):
@@ -153,23 +181,48 @@ class JacktorApiClient:
                 path.unlink(missing_ok=True)
 
     @classmethod
-    def authenticate(cls, host: str = None, interactive: bool = True) -> "JacktorApiClient":
+    def authenticate(cls, host: str = None, port: int = None, interactive: bool = True) -> "JacktorApiClient":
         """
         Auto-discover panel if host not provided, retrieve saved encrypted credentials,
         verify token, or prompt user once for password and save encrypted token.
         """
+        cfg = jacktor_config.ensure_config(interactive=interactive)
+        cfg_user = cfg.get("username", DEFAULT_USERNAME)
+        cfg_port = int(port or cfg.get("http_port", DEFAULT_HTTP_PORT))
+
         if not host:
             host = discover_jacktor_panel(interactive=interactive)
             if not host:
                 raise ConnectionError("Panel Android Jacktor Audio tidak terdeteksi di jaringan.")
 
+        cred_existed = CRED_FILE.is_file()
+        if not cred_existed and interactive and sys.stdin.isatty():
+            try:
+                entered = getpass.getpass(
+                    f"  Password API/Root untuk {cfg_user} [Enter = default]: "
+                )
+            except (KeyboardInterrupt, EOFError):
+                print()
+                entered = ""
+            init_pwd = entered if entered else DEFAULT_PASSWORD
+            try:
+                cls.save_credentials({
+                    "host": host,
+                    "username": cfg_user,
+                    "password": init_pwd,
+                })
+            except OSError:
+                pass
+
         creds = cls.load_saved_credentials()
         saved_host = creds.get("host")
-        saved_user = creds.get("username", "root")
+        saved_user = creds.get("username", cfg_user)
         saved_pass = creds.get("password")
         saved_tok = creds.get("token")
 
         client = cls(host=host, username=saved_user, password=saved_pass, token=saved_tok)
+        client.port = cfg_port
+        client.base_url = f"http://{client.host}:{client.port}/cgi-bin/jacktor-api"
 
         # 1. Try saved token first
         if saved_tok:
@@ -183,6 +236,17 @@ class JacktorApiClient:
                     "host": host,
                     "username": saved_user,
                     "password": saved_pass,
+                    "token": client.token
+                })
+                return client
+
+        # 2b. Try default credentials automatically if saved creds differed or were stale
+        if (saved_user, saved_pass) != (DEFAULT_USERNAME, DEFAULT_PASSWORD):
+            if client.login(DEFAULT_USERNAME, DEFAULT_PASSWORD):
+                cls.save_credentials({
+                    "host": host,
+                    "username": DEFAULT_USERNAME,
+                    "password": DEFAULT_PASSWORD,
                     "token": client.token
                 })
                 return client

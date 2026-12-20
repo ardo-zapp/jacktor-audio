@@ -12,7 +12,7 @@ To add a new language, simply create a new `.json` file in this folder (e.g., `j
 {
   "lang_code": "ja",
   "lang_name": "日本語 (Japanese)",
-  "lang_flag": "🇯🇵",
+  "lang_flag": "JP",
   "title_app": "JACKTOR AUDIO FRAMEWORK",
   "subtitle_app": "...",
   "badge_live": "ONLINE",
@@ -22,5 +22,5 @@ To add a new language, simply create a new `.json` file in this folder (e.g., `j
 
 - `lang_code`: Two-letter ISO language code (e.g. `ja`, `de`, `fr`).
 - `lang_name`: Display name of the language shown in the selector.
-- `lang_flag`: Optional emoji flag (e.g. `🇯🇵`, `🇩🇪`, `🇫🇷`).
+- `lang_flag`: Optional short language code badge (e.g. `JP`, `DE`, `FR`).
 - Other keys: Translation key-value pairs matching `en.json` / `id.json`. If any key is missing, the system gracefully falls back to English.

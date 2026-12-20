@@ -33,27 +33,28 @@
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <arpa/inet.h>
+#include "../jacktor_defaults.h"
 
 #define MAX_LINE 512
 #define MAX_PATH 256
 #define MAX_CLIENTS 32
 #define LINE_BUF_SIZE 8192
 
-#define MODDIR "/data/adb/modules/jacktor-audio-framework"
-#define CONF_DIR MODDIR "/config"
+#define MODDIR JACKTOR_MODULE_DIR
+#define CONF_DIR JACKTOR_CONF_DIR
 #define PID_FILE "/data/local/tmp/serial_bridge.pid"
 #define LOCK_FILE "/data/local/tmp/serial_bridge.lock"
 #define LOG_FILE "/data/local/tmp/serial_bridge.log"
 #define CONF_FILE CONF_DIR "/serial_bridge.conf"
 #define TELEM_CACHE_FILE "/data/local/tmp/amp_telemetry.json"
 #define TELEM_CACHE_TMP "/data/local/tmp/amp_telemetry.json.tmp"
-#define DEFAULT_UNIX_SOCK "/data/local/tmp/jacktor_telemetry.sock"
+#define DEFAULT_UNIX_SOCK JACKTOR_DEFAULT_UNIX_SOCK
 
-static char g_hw_port[MAX_PATH] = "/dev/ttyUSB0";
-static int g_baud = 921600;
+static char g_hw_port[MAX_PATH] = JACKTOR_DEFAULT_TTY_PORT;
+static int g_baud = JACKTOR_DEFAULT_BAUD;
 static char g_mode[32] = "tcp_pty";
-static int g_tcp_port = 7777;
-static char g_pty_link[MAX_PATH] = "/dev/ttyESP";
+static int g_tcp_port = JACKTOR_DEFAULT_BRIDGE_PORT;
+static char g_pty_link[MAX_PATH] = JACKTOR_DEFAULT_PTY_LINK;
 static char g_unix_socket[MAX_PATH] = DEFAULT_UNIX_SOCK;
 static int g_bridge_enabled = 1;
 static pid_t g_bridge_pid = -1;
@@ -108,12 +109,16 @@ static void load_config(void) {
         if (f) {
             fprintf(f,
                     "BRIDGE_ENABLED=1\n"
-                    "HW_PORT=/dev/ttyUSB0\n"
-                    "BAUD=921600\n"
+                    "HW_PORT=%s\n"
+                    "BAUD=%d\n"
                     "MODE=tcp_pty\n"
-                    "TCP_PORT=7777\n"
-                    "PTY_LINK=/dev/ttyESP\n"
+                    "TCP_PORT=%d\n"
+                    "PTY_LINK=%s\n"
                     "UNIX_SOCKET=%s\n",
+                    JACKTOR_DEFAULT_TTY_PORT,
+                    JACKTOR_DEFAULT_BAUD,
+                    JACKTOR_DEFAULT_BRIDGE_PORT,
+                    JACKTOR_DEFAULT_PTY_LINK,
                     DEFAULT_UNIX_SOCK);
             fclose(f);
         }

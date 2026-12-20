@@ -23,22 +23,28 @@ TOOLS_DIR = Path(__file__).resolve().parent
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
+import jacktor_config
 from discover import discover_jacktor_panel, SshSession
+from jacktor_config import (
+    DEFAULT_APP_PACKAGE,
+    DEFAULT_HTTP_PORT,
+    DEFAULT_REMOTE_MODDIR,
+)
 
 PROJECT_ROOT = TOOLS_DIR.parent
 MODULE_DIR = PROJECT_ROOT / "panel" / "realme-bengal" / "modul" / "jacktor-audio-framework"
 LOCAL_MODULE_BIN = MODULE_DIR / "system" / "bin"
 LOCAL_BUSYBOX = LOCAL_MODULE_BIN / "busybox"
-REMOTE_MODDIR = "/data/adb/modules/jacktor-audio-framework"
+REMOTE_MODDIR = DEFAULT_REMOTE_MODDIR
 REMOTE_MODULE_BIN = f"{REMOTE_MODDIR}/system/bin"
 REMOTE_TMP_BUSYBOX = "/data/local/tmp/busybox_sync"
 
 # Android App APK sync configuration (as system app in module)
-LOCAL_APK_SOURCE_DIR = PROJECT_ROOT / "panel" / "app" / "androidApp" / "build" / "outputs" / "apk"  # Build output
+LOCAL_APK_SOURCE_DIR = PROJECT_ROOT / "panel" / "launcher" / "androidApp" / "build" / "outputs" / "apk"  # Build output
 LOCAL_APK_PATTERN = "*.apk"  # Pattern to find APK (debug/release subdirs)
 MODULE_APK_DIR = MODULE_DIR / "system" / "priv-app" / "JacktorAudio"  # Module target dir
 MODULE_APK_NAME = "JacktorAudio.apk"  # Standardized name in module
-APP_PACKAGE_NAME = "com.jacktor.audiopanel"  # Package name for pm commands
+APP_PACKAGE_NAME = DEFAULT_APP_PACKAGE  # Package name for pm commands
 
 # OpenSSH wrapper symlinks to fix on device
 OPENSSH_SYMLINKS = [
@@ -472,6 +478,23 @@ def sync_module_to_android(panel_ip: str = None, interactive: bool = True, force
     session = SshSession(panel_ip)
 
     try:
+        if MODULE_DIR.name == "jacktor-audio-framework" and "realme-bengal" in str(MODULE_DIR):
+            guard_cmd = (
+                "M=$(getprop ro.product.model 2>/dev/null | tr 'a-z' 'A-Z'); "
+                "D=$(getprop ro.product.device 2>/dev/null | tr 'a-z' 'A-Z'); "
+                "B=$(getprop ro.board.platform 2>/dev/null | tr 'A-Z' 'a-z'); "
+                "case \"$M\" in RMX2195*) MOK=1;; *) MOK=0;; esac; "
+                "case \"$D:$B\" in RECE4244:*|RMX2195*:*|*:bengal) POK=1;; *) POK=0;; esac; "
+                "if [ \"$MOK\" != \"1\" ] || [ \"$POK\" != \"1\" ]; then "
+                "echo \"GUARD_BLOCK:$M:$D:$B\"; exit 42; fi; echo \"GUARD_OK:$M:$D:$B\""
+            )
+            g_res = session.run_cmd(guard_cmd, check=False)
+            g_out = (g_res.stdout or "").strip()
+            if g_res.returncode != 0 or "GUARD_OK" not in g_out:
+                print(f"[GUARD-BLOCK] Refusing to sync panel/realme-bengal to incompatible device ({g_out}).")
+                print("              Use --target universal (Root+APatch) or --target bridge (Non-Root).")
+                return False
+
         if busybox_only:
             return sync_busybox_standalone(session, force=force)
 
@@ -646,7 +669,7 @@ def sync_module_to_android(panel_ip: str = None, interactive: bool = True, force
             f"  done; "
             f"  killall -9 jacktor-api 2>/dev/null || true; "
             f"  sleep 0.3; "
-            f"  {REMOTE_MODDIR}/system/bin/busybox httpd -p 80 -h {REMOTE_MODDIR}/webroot -c {REMOTE_MODDIR}/config/httpd.conf >/dev/null 2>&1; "
+            f"  {REMOTE_MODDIR}/system/bin/busybox httpd -p {DEFAULT_HTTP_PORT} -h {REMOTE_MODDIR}/webroot -c {REMOTE_MODDIR}/config/httpd.conf >/dev/null 2>&1; "
             f"fi"
         )
         session.run_cmd(ensure_httpd_cmd, check=False)
@@ -664,15 +687,17 @@ def main():
     busybox_only = False
     skip_app = False
 
-    for arg in sys.argv[1:]:
-        a = arg.strip()
+    target_profile = "realme-bengal"
+    args_list = sys.argv[1:]
+    i = 0
+    while i < len(args_list):
+        a = args_list[i].strip()
         if a in ("-h", "--help"):
-            print("Penggunaan: python3 tools/sync_module.py [IP_PANEL] [--force] [--busybox] [--no-app]")
-            print("  IP_PANEL (opsional) : IP perangkat Android.")
-            print("  --busybox           : Hanya sinkronkan binary BusyBox dan buat ulang symlinks.")
-            print("  --force             : Paksa sinkronisasi meskipun checksum cocok.")
-            print("  --no-app            : Lewati sinkronisasi APK aplikasi Android.")
+            print("Penggunaan: python3 tools/sync_module.py [IP_PANEL] [--target realme-bengal|universal|bridge] [--force] [--busybox] [--no-app]")
             sys.exit(0)
+        elif a == "--target" and i + 1 < len(args_list):
+            target_profile = args_list[i + 1].strip()
+            i += 1
         elif a in ("-f", "--force"):
             force = True
         elif a in ("-b", "--busybox", "--busybox-only"):
@@ -681,6 +706,29 @@ def main():
             skip_app = True
         elif not a.startswith("-"):
             target_ip = a
+        i += 1
+
+    if target_profile not in ("realme-bengal", "universal", "bridge"):
+        print(f"[-] Target tidak valid: {target_profile}. Gunakan realme-bengal, universal, atau bridge.")
+        sys.exit(1)
+
+    global MODULE_DIR, LOCAL_MODULE_BIN, LOCAL_BUSYBOX, MODULE_APK_DIR
+    global REMOTE_MODDIR, REMOTE_MODULE_BIN, DEFAULT_HTTP_PORT, DEFAULT_APP_PACKAGE
+    if target_profile == "bridge":
+        print("[INFO] Target 'bridge' menggunakan APK panel/bridge/ (tanpa modul root/APatch, port default 8080).")
+        print("       Build: cd panel/bridge && ./gradlew assembleDebug")
+        sys.exit(0)
+    elif target_profile == "universal":
+        MODULE_DIR = PROJECT_ROOT / "panel" / "universal" / "modul" / "jacktor-audio-framework"
+        LOCAL_MODULE_BIN = MODULE_DIR / "system" / "bin"
+        LOCAL_BUSYBOX = LOCAL_MODULE_BIN / "busybox"
+        MODULE_APK_DIR = MODULE_DIR / "system" / "priv-app" / "JacktorAudio"
+
+    cfg = jacktor_config.ensure_config(interactive=sys.stdin.isatty())
+    REMOTE_MODDIR = cfg.get("remote_moddir", REMOTE_MODDIR)
+    REMOTE_MODULE_BIN = f"{REMOTE_MODDIR}/system/bin"
+    DEFAULT_HTTP_PORT = int(cfg.get("http_port", DEFAULT_HTTP_PORT))
+    DEFAULT_APP_PACKAGE = cfg.get("app_package", DEFAULT_APP_PACKAGE)
 
     success = sync_module_to_android(target_ip, interactive=True, force=force, busybox_only=busybox_only, skip_app=skip_app)
     if not success:

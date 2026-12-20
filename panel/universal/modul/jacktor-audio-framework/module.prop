@@ -1,0 +1,6 @@
+id=jacktor-audio-framework-universal
+name=Jacktor Audio Framework (Universal Root / GKI)
+version=v2.6.0-Universal
+versionCode=2600
+author=Ardo Zapp
+description=Vendor-neutral root module for APatch/AAPatch/KernelSU/Magisk with conditional GKI usb-serial.kpm loading, native serial-bridge (921600 bps), Jacktor API (Port 80), WebUI dashboard, and generic audio keepalive.

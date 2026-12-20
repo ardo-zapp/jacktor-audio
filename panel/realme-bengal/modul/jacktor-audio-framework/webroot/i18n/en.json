@@ -1,7 +1,7 @@
 {
   "lang_code": "en",
   "lang_name": "English",
-  "lang_flag": "🇬🇧",
+  "lang_flag": "EN",
   "login_title": "Sign In to Jacktor Dashboard",
   "login_desc": "Enter system credentials to access audio DSP engine & hardware settings",
   "login_user": "Username",

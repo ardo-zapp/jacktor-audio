@@ -1,0 +1,13 @@
+{
+  "module": "usb-serial-gki",
+  "arch": "arm64",
+  "skip_if_native_ttyusb": true,
+  "require_apatch_kpm": true,
+  "supported_gki_families": [
+    { "version": "5.10", "macro": 510, "path": "kpm/gki-5.10/usb-serial.kpm" },
+    { "version": "5.15", "macro": 515, "path": "kpm/gki-5.15/usb-serial.kpm" },
+    { "version": "6.1",  "macro": 601, "path": "kpm/gki-6.1/usb-serial.kpm" },
+    { "version": "6.6",  "macro": 606, "path": "kpm/gki-6.6/usb-serial.kpm" }
+  ],
+  "fallback": "panel/bridge/ (Non-Root Android USB Host API)"
+}

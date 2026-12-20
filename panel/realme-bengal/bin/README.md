@@ -1,6 +1,6 @@
 # Jacktor Audio Framework - Native Android System Binaries (`panel/realme-bengal/bin/`)
 
-Source code for all native ARM64 command-line utilities and background daemons deployed to the Android Control Panel (`Realme C15 Bengal`). Compiled binaries are installed into `../modul/jacktor-audio-framework/system/bin/` and synchronized to the device via `tools/sync_module.py`.
+Source code for all native ARM64 command-line utilities and background daemons deployed to the Android Control Panel (`Realme C15 Bengal`). Shared default ports, paths, and credentials are defined in [`jacktor_defaults.h`](jacktor_defaults.h) (included by `jacktor-api` and `serial-bridge`). Compiled binaries are installed into `../modul/jacktor-audio-framework/system/bin/` and synchronized to the device via `tools/sync_module.py`.
 
 ---
 

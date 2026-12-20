@@ -12,8 +12,8 @@
 
     const loadedTranslations = {};
     let availableLanguages = [
-        { code: 'id', name: 'Bahasa Indonesia', flag: '🇮🇩', file: 'id.json' },
-        { code: 'en', name: 'English', flag: '🇬🇧', file: 'en.json' }
+        { code: 'id', name: 'Bahasa Indonesia', flag: 'ID', file: 'id.json' },
+        { code: 'en', name: 'English', flag: 'EN', file: 'en.json' }
     ];
 
     const urlParams = new URLSearchParams(window.location.search);
@@ -148,8 +148,7 @@
         if (showNotification && typeof window.showToast === 'function') {
             const langObj = availableLanguages.find(l => l.code === langCode);
             const name = langObj ? langObj.name : langCode.toUpperCase();
-            const flag = langObj ? langObj.flag : '🌐';
-            window.showToast(`${flag} Language: ${name}`, 'success', 2000);
+            window.showToast(`Language: ${name}`, 'success', 2000);
         }
 
         window.dispatchEvent(new CustomEvent('jacktor-language-changed', { detail: { lang: langCode } }));
@@ -182,7 +181,7 @@
             <div class="lang-dropdown-list">
                 ${availableLanguages.map(item => `
                     <div class="lang-dropdown-item ${item.code === currentLang ? 'active' : ''}" onclick="window.jacktorI18n.selectLanguage('${item.code}')">
-                        <span class="lang-flag">${item.flag || '🌐'}</span>
+                        <span class="lang-flag">${item.flag || item.code.toUpperCase()}</span>
                         <div class="lang-info">
                             <span class="lang-name">${item.name}</span>
                             <span class="lang-code">${item.code.toUpperCase()}</span>

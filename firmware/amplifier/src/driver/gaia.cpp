@@ -1,4 +1,5 @@
 #include "status_lock.h"
+#include "config.h"
 #include "gaia.h"
 #include "comms.h"
 #include "comms_internal.h"
@@ -6,11 +7,13 @@
 #include "power_hw.h"
 #include "power.h"
 #include "state.h"
+#include <array>
 #include <vector>
 #include <string>
 #include <cstring>
 #include <cctype>
 #include <cstdlib>
+#include <algorithm>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_bt.h"
@@ -22,8 +25,49 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 
-static const char* targetName = "Jacktor Audio";
-static uint8_t targetAddress[6] = {0x53, 0x4A, 0x52, 0xFE, 0x00, 0xAF};
+namespace {
+constexpr int hexNibble(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+    if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
+    return -1;
+}
+
+constexpr bool isValidMacStr(const char* s) {
+    for (int i = 0; i < 17; ++i) {
+        if (s[i] == '\0') return false;
+        if (i == 2 || i == 5 || i == 8 || i == 11 || i == 14) {
+            if (s[i] != ':' && s[i] != '-') return false;
+        } else {
+            if (hexNibble(s[i]) < 0) return false;
+        }
+    }
+    return s[17] == '\0';
+}
+
+constexpr std::array<uint8_t, 6> parseMacBytes(const char* s) {
+    return {
+        static_cast<uint8_t>((hexNibble(s[0]) << 4) | hexNibble(s[1])),
+        static_cast<uint8_t>((hexNibble(s[3]) << 4) | hexNibble(s[4])),
+        static_cast<uint8_t>((hexNibble(s[6]) << 4) | hexNibble(s[7])),
+        static_cast<uint8_t>((hexNibble(s[9]) << 4) | hexNibble(s[10])),
+        static_cast<uint8_t>((hexNibble(s[12]) << 4) | hexNibble(s[13])),
+        static_cast<uint8_t>((hexNibble(s[15]) << 4) | hexNibble(s[16]))
+    };
+}
+
+static_assert(
+    isValidMacStr(QCC_BT_TARGET_MAC_STR),
+    "QCC_BT_TARGET_MAC_STR must be 17 chars in XX:XX:XX:XX:XX:XX (or XX-XX-...) hex format"
+);
+constexpr std::array<uint8_t, 6> kDefaultTargetMac = parseMacBytes(QCC_BT_TARGET_MAC_STR);
+} // namespace
+
+static const char* targetName = QCC_BT_TARGET_NAME;
+static uint8_t targetAddress[6] = {
+    kDefaultTargetMac[0], kDefaultTargetMac[1], kDefaultTargetMac[2],
+    kDefaultTargetMac[3], kDefaultTargetMac[4], kDefaultTargetMac[5]
+};
 
 enum GaiaConnState {
     GAIA_CONN_IDLE,
@@ -47,7 +91,7 @@ static uint32_t s_lastScanStartMs = 0;
 static uint32_t s_stateTimerMs = 0;
 static uint32_t s_connectWaitMs = 250;
 static bool s_targetFound = false;
-static uint8_t s_cachedScn = 1;
+static uint8_t s_cachedScn = QCC_BT_DEFAULT_SCN;
 static bool s_triedDirectFallback = false;
 
 static uint8_t s_connFailures = 0;
@@ -57,7 +101,7 @@ static int8_t s_lastRssi = 0;
 static uint32_t s_connectedSinceMs = 0;
 static bool s_lowPowerModeActive = false;
 static char s_activeCodecStr[32] = "None";
-static char s_targetMacStr[20] = "53:4A:52:FE:00:AF";
+static char s_targetMacStr[20] = QCC_BT_TARGET_MAC_STR;
 
 static inline uint32_t gaiaMillis() {
     StatusGuard guard(gaiaMutex);
@@ -271,7 +315,8 @@ static void espGapCb(esp_bt_gap_cb_event_t event, esp_bt_gap_cb_param_t *param) 
                     }
                 }
                 char discMsg[128];
-                snprintf(discMsg, sizeof(discMsg), "Discovered 'Jacktor Audio' (%02X:%02X:%02X:%02X:%02X:%02X) via Bluetooth Scan!",
+                snprintf(discMsg, sizeof(discMsg), "Discovered '%s' (%02X:%02X:%02X:%02X:%02X:%02X) via Bluetooth Scan!",
+                         targetName,
                          targetAddress[0], targetAddress[1], targetAddress[2], targetAddress[3], targetAddress[4], targetAddress[5]);
                 commsLog("info", discMsg);
                 s_stateTimerMs = gaiaMillis();
@@ -292,8 +337,15 @@ static void espGapCb(esp_bt_gap_cb_event_t event, esp_bt_gap_cb_param_t *param) 
             }
             break;
         case ESP_BT_GAP_PIN_REQ_EVT: {
-            esp_bt_pin_code_t pin_code = {'2', '0', '2', '6'};
-            esp_bt_gap_pin_reply(param->pin_req.bda, true, 4, pin_code);
+            esp_bt_pin_code_t pin_code = {};
+            const size_t pinLen = std::min<size_t>(strlen(QCC_BT_SPP_PIN), sizeof(pin_code));
+            if (pinLen > 0) {
+                memcpy(pin_code, QCC_BT_SPP_PIN, pinLen);
+                esp_bt_gap_pin_reply(param->pin_req.bda, true, static_cast<uint8_t>(pinLen), pin_code);
+            } else {
+                commsLog("error", "QCC5125 requires a Bluetooth PIN, but QCC_BT_SPP_PIN is empty in config.h!");
+                esp_bt_gap_pin_reply(param->pin_req.bda, false, 0, pin_code);
+            }
             break;
         }
         case ESP_BT_GAP_CFM_REQ_EVT:
@@ -1012,7 +1064,9 @@ static void espSppCb(esp_spp_cb_event_t event, esp_spp_cb_param_t *param) {
                 s_triedDirectFallback = false;
                 s_connectedSinceMs = gaiaMillis();
                 s_lowPowerModeActive = false;
-                commsLog("info", "Successfully connected to Jacktor Audio QCC Module via SPP! Querying live hardware settings...");
+                char connMsg[128];
+                snprintf(connMsg, sizeof(connMsg), "Successfully connected to %s QCC Module via SPP! Querying live hardware settings...", targetName);
+                commsLog("info", connMsg);
                 powerNotifyBtConnected();
                 gaiaSendCommand(CMD_GET_EQ_CONTROL);
                 gaiaSendCommand(CMD_GET_BASS_BOOST_CONTROL);
@@ -1149,9 +1203,15 @@ void gaiaInit() {
         esp_bt_io_cap_t iocap = ESP_BT_IO_CAP_NONE;
         esp_bt_gap_set_security_param(param_type, &iocap, sizeof(uint8_t));
 
-        esp_bt_pin_type_t pin_type = ESP_BT_PIN_TYPE_FIXED;
-        esp_bt_pin_code_t pin_code = {'2', '0', '2', '6'};
-        esp_err_t err = esp_bt_gap_set_pin(pin_type, 4, pin_code);
+        esp_bt_pin_code_t pin_code = {};
+        const size_t pinLen = std::min<size_t>(strlen(QCC_BT_SPP_PIN), sizeof(pin_code));
+        esp_err_t err = ESP_OK;
+        if (pinLen > 0) {
+            memcpy(pin_code, QCC_BT_SPP_PIN, pinLen);
+            err = esp_bt_gap_set_pin(ESP_BT_PIN_TYPE_FIXED, static_cast<uint8_t>(pinLen), pin_code);
+        } else {
+            err = esp_bt_gap_set_pin(ESP_BT_PIN_TYPE_VARIABLE, 0, pin_code);
+        }
         (void)err;
 
         // Start at maximum BR/EDR TX power (+3 dBm to +9 dBm) for initial inquiry/SDP/RFCOMM connection;
@@ -1236,7 +1296,7 @@ const char* gaiaGetTxPowerStr() {
     }
 
     if (s_isConnected) {
-        return s_lowPowerModeActive ? "Low-Noise (-12..-6 dBm)" : "+3..+9 dBm";
+        return s_lowPowerModeActive ? "Low-Noise (-12..-9 dBm)" : "+3..+9 dBm";
     } else if (s_connState == GAIA_CONN_SCANNING || s_connState == GAIA_CONN_CONNECTING) {
         return "Scanning (+3..+9 dBm)";
     }
@@ -1336,16 +1396,22 @@ void gaiaTick(uint32_t now) {
     if (!s_initLogged) {
         s_initLogged = true;
         commsLog("info", "ESP SPP initialized successfully");
-        commsLog("info", "GAIA Bluetooth client initialized with PIN 2026");
+        if (QCC_BT_SPP_PIN[0] != '\0') {
+            char initPinMsg[96];
+            snprintf(initPinMsg, sizeof(initPinMsg), "GAIA Bluetooth client initialized with PIN %s", QCC_BT_SPP_PIN);
+            commsLog("info", initPinMsg);
+        } else {
+            commsLog("info", "GAIA Bluetooth client initialized (no PIN configured)");
+        }
     }
 
     if (s_isConnected && s_connState == GAIA_CONN_CONNECTED) {
-        // After 3 seconds of stable SPP connection, step down Bluetooth TX power (-12 dBm to -6 dBm)
+        // After 3 seconds of stable SPP connection, step down Bluetooth TX power (-12 dBm to -9 dBm)
         // so high-power RF bursts do not induce noise in the analog amplifier stages
         if (!s_lowPowerModeActive && s_connectedSinceMs > 0 && (now - s_connectedSinceMs >= 3000)) {
-            esp_bredr_tx_power_set(ESP_PWR_LVL_N12, ESP_PWR_LVL_N6);
+            esp_bredr_tx_power_set(ESP_PWR_LVL_N12, ESP_PWR_LVL_N9);
             s_lowPowerModeActive = true;
-            commsLog("info", "Bluetooth link stable — TX power lowered (-12..-6 dBm) for clean amplifier audio.");
+            commsLog("info", "Bluetooth link stable — TX power lowered (-12..-9 dBm) for clean amplifier audio.");
         }
         return;
     }
@@ -1410,7 +1476,9 @@ void gaiaTick(uint32_t now) {
                     // Attempt 3+: Full GAP inquiry scan to refresh baseband clock offset & address
                     s_targetFound = false;
                     s_connState = GAIA_CONN_SCANNING;
-                    commsLog("info", "Scanning for Bluetooth device 'Jacktor Audio' (53:4A:52:FE:00:AF)...");
+                    char scanMsg[128];
+                    snprintf(scanMsg, sizeof(scanMsg), "Scanning for Bluetooth device '%s' (%s)...", targetName, gaiaGetTargetMac());
+                    commsLog("info", scanMsg);
                     uint8_t inq_len = stateSelfTestIsBtStepActive() ? 4 : 6;
                     if (esp_bt_gap_start_discovery(ESP_BT_INQ_MODE_GENERAL_INQUIRY, inq_len, 0) != ESP_OK) {
                         s_targetFound = true;

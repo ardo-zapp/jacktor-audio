@@ -143,7 +143,6 @@ Random thermal noise exhibits diffuse characteristics, hopping randomly across b
 
 The KissFFT engine calculates $N/2 = 512$ real frequency bins spaced at $\Delta f = 44100 / 1024 \approx 43.066\text{ Hz}$. These bins are aggregated into logarithmic frequency groups matching human auditory perception across the 30 Hz to 18 kHz range:
 - **8 Bands**: Compact layout for embedded displays.
-- **8 Bands** for compact displays.
 - **16 Bands**: Standard balanced display for WebUI and TUI monitor.
 - **24 Bands** for intermediate resolution.
 - **32 Bands**: High-resolution studio monitoring layout.

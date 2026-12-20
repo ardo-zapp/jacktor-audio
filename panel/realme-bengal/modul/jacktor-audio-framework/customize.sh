@@ -12,11 +12,34 @@ ui_print "       JACKTOR AUDIO FRAMEWORK & DSP PANEL              "
 ui_print "      Hi-Fi Bit-Perfect Engine & WebUI Manager          "
 ui_print "********************************************************"
 
-# 1. Device and Environment Check
-ui_print "- Checking environment..."
+# 1. Strict Device-Model Guard (Allowlist: Realme C15 RMX2195 / RECE4244 / bengal)
+ui_print "- Checking device compatibility..."
 DEVICE_MODEL=$(getprop ro.product.model 2>/dev/null)
+DEVICE_CODE=$(getprop ro.product.device 2>/dev/null)
 DEVICE_BOARD=$(getprop ro.board.platform 2>/dev/null)
-ui_print "- Device: ${DEVICE_MODEL:-Bengal} (${DEVICE_BOARD:-SM4250})"
+DEVICE_HW=$(getprop ro.hardware 2>/dev/null)
+MODEL_UP=$(echo "$DEVICE_MODEL" | tr 'a-z' 'A-Z')
+DEV_UP=$(echo "$DEVICE_CODE" | tr 'a-z' 'A-Z')
+BOARD_LO=$(echo "$DEVICE_BOARD" | tr 'A-Z' 'a-z')
+HW_LO=$(echo "$DEVICE_HW" | tr 'A-Z' 'a-z')
+case "$MODEL_UP" in
+    RMX2195*) MODEL_OK=1 ;;
+    *) MODEL_OK=0 ;;
+esac
+case "$DEV_UP:$BOARD_LO:$HW_LO" in
+    RECE4244:*|RMX2195*:*|*:bengal:*|*:*:bengal) PLAT_OK=1 ;;
+    *) PLAT_OK=0 ;;
+esac
+if [ "$MODEL_OK" != "1" ] || [ "$PLAT_OK" != "1" ]; then
+    ui_print "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!"
+    ui_print "ERROR: Incompatible device for panel/realme-bengal!"
+    ui_print "Detected: model=${DEVICE_MODEL:-unknown}, device=${DEVICE_CODE:-unknown}, platform=${DEVICE_BOARD:-unknown}"
+    ui_print "Allowlist: Realme C15 (RMX2195 / RECE4244 / bengal)"
+    ui_print "Use panel/universal/ (Root+APatch) or panel/bridge/ (Non-Root)."
+    ui_print "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!"
+    abort "Aborting cross-device installation."
+fi
+ui_print "- Device verified: ${DEVICE_MODEL} / ${DEVICE_CODE} (${DEVICE_BOARD})"
 
 # 2. Permissions Setup
 ui_print "- Setting up permissions..."

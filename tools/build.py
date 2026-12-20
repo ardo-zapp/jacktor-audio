@@ -155,7 +155,7 @@ def build_kpm(project_root: Path, build_dir: Path, clean: bool = False) -> Path:
 
     elapsed = time.time() - t0
     size_str = format_size(out_kpm.stat().st_size)
-    print(f"{GREEN}✓ KPM build successful:{RESET} {out_kpm.name} ({size_str}) in {elapsed:.2f}s")
+    print(f"{GREEN}[OK] KPM build successful:{RESET} {out_kpm.name} ({size_str}) in {elapsed:.2f}s")
     print(f"  -> Bundled into module: {mod_kpm_dir / 'usb-serial.kpm'}")
     return out_kpm
 
@@ -231,7 +231,7 @@ def build_native_binaries(project_root: Path, build_dir: Path, clean: bool = Fal
             pass
 
     total_el = time.time() - t_start
-    print(f"{GREEN}✓ Native ARM64 binaries compiled & installed ({len(built_paths)} binaries) in {total_el:.2f}s{RESET}")
+    print(f"{GREEN}[OK] Native ARM64 binaries compiled & installed ({len(built_paths)} binaries) in {total_el:.2f}s{RESET}")
     return built_paths
 
 
@@ -282,7 +282,7 @@ def build_firmware(project_root: Path, build_dir: Path, pio_cmd: str, clean: boo
 
     elapsed = time.time() - t0
     size_str = format_size(out_amplifier.stat().st_size)
-    print(f"{GREEN}✓ Firmware build successful:{RESET} {out_amplifier.name} ({size_str}) in {elapsed:.2f}s")
+    print(f"{GREEN}[OK] Firmware build successful:{RESET} {out_amplifier.name} ({size_str}) in {elapsed:.2f}s")
     return out_amplifier
 
 
@@ -366,7 +366,7 @@ def build_module_zip(project_root: Path, build_dir: Path) -> Path:
 
     elapsed = time.time() - t0
     size_str = format_size(zip_path.stat().st_size)
-    print(f"{GREEN}✓ Module packaged successfully:{RESET} {zip_path.name} ({size_str}, {file_count} files) in {elapsed:.2f}s")
+    print(f"{GREEN}[OK] Module packaged successfully:{RESET} {zip_path.name} ({size_str}, {file_count} files) in {elapsed:.2f}s")
     print(f"  -> Also available as: {zip_path_alt.name}")
     return zip_path
 

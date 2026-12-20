@@ -917,7 +917,7 @@ void stateTick() {
             }
         }
 
-        // Step 4b: Speaker Protector Stabilization Completion & HW Fault Check (6.0s stabilization)
+        // Step 4b: Speaker Protector Stabilization Completion & HW Fault Check (10.0s stabilization)
         if (st_s6_logged && !st_s7_logged) {
             stCurrentStep = 4;
             if (!powerHwSpeakerOn()) {
@@ -930,7 +930,7 @@ void stateTick() {
             uint32_t spkElapsed = millis() - powerHwSpeakerOnSince();
 
             if (spkElapsed >= 300 && !st_s5_msg_logged) {
-                sendSelfTestProgress(4, "Speaker Protector Stabilization: 6 sec...", "RUNNING");
+                sendSelfTestProgress(4, "Speaker Protector Stabilization: 10 sec...", "RUNNING");
                 st_s5_msg_logged = true;
             }
 
@@ -942,7 +942,7 @@ void stateTick() {
                     stateSelfTestFail(4, "Speaker Protection HW Fault Detected (DC Offset / Relay Fail)", "e-03");
                     return;
                 } else {
-                    sendSelfTestProgress(4, "Speaker Protector Stabilization: 6 sec... [ PASS ]", "PASS");
+                    sendSelfTestProgress(4, "Speaker Protector Stabilization: 10 sec... [ PASS ]", "PASS");
                     sendSelfTestProgress(4, "Checking Speaker Protector Status... [ PASS ]", "PASS");
                     stRes.spk_fault_ok = true;
                 }

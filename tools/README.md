@@ -9,8 +9,9 @@ This directory contains the automation build engines, interactive telemetry TUI 
 | Tool | Target Environment | Description |
 | :--- | :--- | :--- |
 | **[`build.py`](build.py)** | Linux Host | **Unified Project Build Engine**: Compiles the KPM kernel driver (`usb-serial.kpm`), all ARM64 native binaries ([`panel/realme-bengal/bin/`](../panel/realme-bengal/bin/): `jacktor-api`, `serial-bridge`, `esputil`, `socat`, etc.), ESP32 firmware (`amplifier.bin`), and packages the Android root framework module (`jacktor-framework.zip`) into `/build/`. |
-| **[`auth_client.py`](auth_client.py)** | Linux, macOS, Windows | **Jacktor API Client & Crypto Engine**: High-performance HTTP client for Jacktor API (Port 80) with machine-unique encrypted credential storage (`tools/config/credentials.enc`), LAN discovery, real-time SSE telemetry streaming, firmware uploading, and remote flashing control. |
-| **[`cmd.py`](cmd.py)** | Linux, macOS, Windows | **Interactive 3-Zone Curses TUI Monitor**: 20 Hz telemetry console, Dual Stereo 8/16/24/32/64-band KissFFT Spectrum Analyzer (`ana-page`), segmented LED VU meters, direct Jacktor API streaming (`ApiSerialBridge` Port 80) or local USB, and live amplifier command dispatching. |
+| **[`jacktor_config.py`](jacktor_config.py)** | Linux, macOS, Windows | **Centralized Config & Interactive Prompting**: Loads env vars and gitignored `tools/config/local_config.json`. When missing or incomplete, prompts interactively in TTY terminals (Enter accepts default) and auto-saves with `chmod 600` (plaintext passwords are never stored here), or auto-generates defaults silently in non-interactive runs. |
+| **[`auth_client.py`](auth_client.py)** | Linux, macOS, Windows | **Jacktor API Client & Crypto Engine**: High-performance HTTP client for Jacktor API (Port 80) with auto-generated machine-unique encrypted credential storage (`tools/config/credentials.enc`), LAN discovery, real-time SSE telemetry streaming, firmware uploading, and remote flashing control. |
+| **[`cmd.py`](cmd.py)** | Linux, macOS, Windows | **Interactive 3-Zone Curses TUI Monitor**: 20 Hz telemetry console, Dual Stereo 8/16/24/32/64-band KissFFT Spectrum Analyzer (`ana-page`), segmented LED VU meters, `factory-reset` (with `y/N` confirmation or `--yes`), direct Jacktor API streaming (`ApiSerialBridge` Port 80) or local USB, and live amplifier command dispatching. |
 | **[`upload.py`](upload.py)** | Linux, macOS, Windows | **Firmware Flasher**: Compiles and flashes ESP32 Amplifier firmware either via **Direct USB** or **over Jacktor API (Port 80)** at 921,600 bps with real-time byte-level progress streaming, coordinating device locks and `serial-bridge` lifecycle automatically. |
 | **[`sync_module.py`](sync_module.py)** | Host PC (via SSH) | **Unified Framework & BusyBox Synchronizer**: Differential rsync (with SCP fallback) pushing modified module assets (WebUI, configs, daemons, system overlays) to `/data/adb/modules/jacktor-audio-framework/`, excluding `META-INF`, restarting `httpd` on changes, and managing BusyBox NDK symlinks (`--busybox`). |
 | **[`discover.py`](discover.py)** | Host PC | **LAN Auto-Discovery Engine**: Detects the Android panel automatically via UDP broadcast beacons (Port 42424) and multi-subnet sweeps (HTTP Port 80), providing authenticated OpenSSH sessions (`SshSession`). |
@@ -47,6 +48,7 @@ The Jacktor Audio platform operates on dedicated, non-overlapping ports:
 ```mermaid
 graph TD
     subgraph Toolchain & Network Core
+        CONFIG["tools/jacktor_config.py<br/>(Central Config & Interactive Prompt)"]
         DISCOVER["tools/discover.py<br/>(LAN Auto-Discovery UDP 42424 & SshSession)"]
         AUTH["tools/auth_client.py<br/>(Jacktor API Client & Crypto Engine Port 80)"]
         INSTALL_PIO["tools/install_pio.py<br/>(PlatformIO Core Bootstrapper)"]
@@ -64,6 +66,11 @@ graph TD
 
     INSTALL_PIO -.->|Provides pio CLI| BUILD
     BUILD -->|Produces amplifier.bin & native binaries| UPLOAD
+    CONFIG -->|Provides defaults & local_config.json| DISCOVER
+    CONFIG -->|Provides defaults & local_config.json| AUTH
+    CONFIG -->|Provides defaults & local_config.json| SYNC
+    CONFIG -->|Provides defaults & local_config.json| UPLOAD
+    CONFIG -->|Provides defaults & local_config.json| CMD
     DISCOVER -->|Imports discover_jacktor_panel & SshSession| SYNC
     DISCOVER -->|Imports discover_jacktor_panel| AUTH
     AUTH -->|Provides JacktorApiClient| UPLOAD
@@ -189,7 +196,9 @@ python3 tools/sync_module.py [PANEL_IP] --busybox
 
 ## Transport and credentials
 
-Install `cryptography` for local credential storage. The v3 format uses a random 16-byte salt, PBKDF2-HMAC-SHA256 (600,000 iterations) and Fernet authenticated encryption. Valid legacy files migrate on read. Machine identifiers are reproducible by local users with sufficient access. Restrict access to the account and credentials file.
+`tools/config/local_config.json` and `tools/config/credentials.enc` are both **gitignored** and **auto-generated** (`chmod 600`) so fresh clones work out of the box without manual setup:
+- **Non-secret host settings (`local_config.json`)**: Managed by [`jacktor_config.py`](jacktor_config.py) via `ensure_config()`. When running in an interactive TTY with missing/incomplete fields, the script prompts in the terminal (`Enter` accepts default) and auto-saves. In non-interactive/piped runs, defaults are auto-generated silently. Environment variables (`JACKTOR_API_USER`, `JACKTOR_HTTP_PORT`, `JACKTOR_SSH_PORT`, `JACKTOR_BEACON_PORT`, `JACKTOR_TCP_PORT`, `JACKTOR_BAUD`, `JACKTOR_TTY_PORT`, `JACKTOR_MODULE_DIR`, `JACKTOR_APP_PACKAGE`) always take precedence.
+- **Encrypted credentials (`credentials.enc`)**: Managed by [`auth_client.py`](auth_client.py). Uses PBKDF2-HMAC-SHA256 (600,000 iterations) + Fernet when `cryptography` is installed (with an HMAC-SHA256 fallback if `cryptography` is unavailable). In an interactive TTY when `credentials.enc` does not exist yet, it prompts once for the API/Root password (`Enter` uses default). Valid legacy files migrate on read. Machine identifiers are reproducible by local users with sufficient access; restrict access to the account and credentials file.
 
 The panel client authenticates with HTTP `jacktor-api` on port 80. The same 32-character random hexadecimal transaction ID accompanies each upload and the final flash request. The bridge resumes at 921,600 bps with no automatic power-on. SSE carries the 20 Hz `rt` stream and 1 Hz `hz1` diagnostics. The CLI merges indexed command categories, renders the newest spectrum and marks readings unknown after three seconds of silence.
 
