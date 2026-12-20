@@ -20,7 +20,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jacktor.audiopanel.ui.theme.IndustrialError
@@ -34,7 +33,6 @@ import com.jacktor.audiopanel.ui.theme.JetBrainsMono
 fun SpectrumAnalyzerView(
     bands: IntArray,
     mode: String = "fft",
-    boxHeight: Dp = 150.dp,
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -67,7 +65,7 @@ fun SpectrumAnalyzerView(
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(boxHeight)
+                .weight(1f)
                 .background(Color(0xFF0B0E13), RoundedCornerShape(5.dp))
                 .border(1.dp, Color(0xFF1F2630), RoundedCornerShape(5.dp))
         ) {

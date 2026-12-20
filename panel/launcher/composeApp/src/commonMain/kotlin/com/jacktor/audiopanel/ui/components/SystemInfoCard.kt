@@ -28,6 +28,7 @@ import com.jacktor.audiopanel.ui.theme.JetBrainsMono
 @Composable
 fun SystemInfoCard(
     serialBridgeStatus: SerialBridgeStatus?,
+    bridgeOnline: Boolean,
     panelIp: String?,
     apiBaseUrl: String,
     connectionMode: ConnectionMode?,
@@ -46,11 +47,17 @@ fun SystemInfoCard(
         Text("SYSTEM & LINK INFO", color = IndustrialPrimary, fontFamily = JetBrainsMono, fontWeight = FontWeight.Bold, fontSize = 11.5.sp)
         InfoRow("Platform", platformName, IndustrialPrimary)
         InfoRow("API Endpoint", apiBaseUrl, IndustrialTertiary)
-        InfoRow("Connection", "${connectionMode?.label ?: "OFFLINE"} ($statusMsg)", if (connectionMode != null) IndustrialTertiary else IndustrialSecondary)
+        InfoRow("Connection", if (connectionMode?.label == statusMsg) statusMsg else "${connectionMode?.label ?: "OFFLINE"} ($statusMsg)", if (connectionMode != null) IndustrialTertiary else IndustrialSecondary)
         InfoRow("Panel LAN IP", panelIp ?: "--", Color.White)
         InfoRow("UART Baud", "${serialBridgeStatus?.baud ?: AppConfig.DEFAULT_UART_BAUD} bps", IndustrialPrimary)
         InfoRow("TTY Port", serialBridgeStatus?.hwPort ?: AppConfig.DEFAULT_TTY_PORT, Color(0xFFD1D5DB))
-        InfoRow("Serial Bridge", if (serialBridgeStatus?.isRunning == true) "RUNNING (PID ${serialBridgeStatus.pid})" else "STOPPED", if (serialBridgeStatus?.isRunning == true) IndustrialTertiary else IndustrialSecondary)
+        val bridgeLabel = when {
+            bridgeOnline && serialBridgeStatus?.isRunning == true && serialBridgeStatus.pid > 0 -> "RUNNING (PID ${serialBridgeStatus.pid})"
+            bridgeOnline -> "RUNNING"
+            serialBridgeStatus == null -> "--"
+            else -> "STOPPED"
+        }
+        InfoRow("Serial Bridge", bridgeLabel, if (bridgeOnline) IndustrialTertiary else IndustrialSecondary)
         InfoRow("Amplifier State", if (isPowerOn) "RUNNING" else "STANDBY", if (isPowerOn) IndustrialTertiary else Color(0xFF9CA3AF))
     }
 }

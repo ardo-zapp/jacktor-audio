@@ -7,19 +7,20 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.requiredHeight
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.SpeakerGroup
+import androidx.compose.material.icons.filled.SurroundSound
+import androidx.compose.material.icons.filled.BluetoothSearching
 import androidx.compose.material.icons.automirrored.filled.VolumeDown
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Bluetooth
@@ -30,10 +31,8 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -63,6 +62,7 @@ fun MediaPlaybackCard(
     coverBitmap: ImageBitmap?,
     btTelemetry: BluetoothTelemetry?,
     realtimeBtStatus: String?,
+    nvsReady: Boolean,
     bassBoost: Boolean,
     sound3d: Boolean,
     channelMode: Int = 0,
@@ -72,8 +72,8 @@ fun MediaPlaybackCard(
     modifier: Modifier = Modifier
 ) {
     val isBtConnected = (btTelemetry?.sppConnected == true) ||
-        (realtimeBtStatus?.contains("connect", ignoreCase = true) == true) ||
-        (btTelemetry?.status?.contains("connect", ignoreCase = true) == true)
+        (realtimeBtStatus?.equals("connected", ignoreCase = true) == true) ||
+        (btTelemetry?.status?.equals("connected", ignoreCase = true) == true)
     val isBtPairing = btTelemetry?.sppState?.contains("pair", ignoreCase = true) == true
     val hasActiveTrack = trackInfo.title.isNotBlank()
 
@@ -150,12 +150,13 @@ fun MediaPlaybackCard(
                 .fillMaxWidth()
                 .background(Color(0xFF0D0F12), RoundedCornerShape(6.dp))
                 .border(1.dp, Color(0xFF1F2630), RoundedCornerShape(6.dp))
+                .weight(1f)
                 .padding(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
-                    .size(84.dp)
+                    .size(98.dp)
                     .clip(RoundedCornerShape(6.dp))
                     .background(Color(0xFF161B22))
                     .border(1.dp, Color(0xFF30363D), RoundedCornerShape(6.dp)),
@@ -251,50 +252,21 @@ fun MediaPlaybackCard(
             }
         }
 
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(Color(0xFF0D0F12), RoundedCornerShape(6.dp))
-                .border(1.dp, Color(0xFF1F2630), RoundedCornerShape(6.dp))
-                .padding(horizontal = 8.dp, vertical = 3.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                OutlinedButton(
-                    onClick = { onCommand("setchannel", (channelMode + 1) % 4) },
-                    shape = RoundedCornerShape(4.dp),
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                    modifier = Modifier.requiredHeight(28.dp)
-                ) {
-                    Text(PanelStrings.channelButtonText(channelMode), fontSize = 10.sp, fontFamily = JetBrainsMono, fontWeight = FontWeight.Bold)
-                }
-                OutlinedButton(
-                    onClick = { onCommand("setbass", if (bassBoost) 0 else 1) },
-                    shape = RoundedCornerShape(4.dp),
-                    contentPadding = PaddingValues(horizontal = 7.dp, vertical = 0.dp),
-                    colors = ButtonDefaults.outlinedButtonColors(containerColor = if (bassBoost) Color(0xFF1D4ED8) else Color.Transparent),
-                    modifier = Modifier.requiredHeight(28.dp)
-                ) {
-                    Text("BASS BOOST", color = if (bassBoost) Color.White else IndustrialPrimary, fontSize = 10.sp, fontFamily = JetBrainsMono, fontWeight = FontWeight.Bold)
-                }
-                OutlinedButton(
-                    onClick = { onCommand("set3d", if (sound3d) 0 else 1) },
-                    shape = RoundedCornerShape(4.dp),
-                    contentPadding = PaddingValues(horizontal = 7.dp, vertical = 0.dp),
-                    colors = ButtonDefaults.outlinedButtonColors(containerColor = if (sound3d) Color(0xFF1D4ED8) else Color.Transparent),
-                    modifier = Modifier.requiredHeight(28.dp)
-                ) {
-                    Text("3D AUDIO", color = if (sound3d) Color.White else IndustrialPrimary, fontSize = 10.sp, fontFamily = JetBrainsMono, fontWeight = FontWeight.Bold)
-                }
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            PanelButton(
+                if (nvsReady) PanelStrings.channelButtonText(channelMode) else "CH: --",
+                Icons.Default.SpeakerGroup, modifier = Modifier.weight(1f), enabled = nvsReady
+            ) { onCommand("setchannel", (channelMode + 1) % 4) }
+            PanelButton("PAIR BT", Icons.Default.BluetoothSearching, modifier = Modifier.weight(1f)) {
+                onCommand("enterpairing", null)
             }
-            OutlinedButton(
-                onClick = { onCommand("enterpairing", null) },
-                shape = RoundedCornerShape(4.dp),
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                modifier = Modifier.requiredHeight(28.dp)
-            ) {
-                Text("PAIR BT", color = IndustrialSecondary, fontSize = 10.sp, fontFamily = JetBrainsMono, fontWeight = FontWeight.Bold)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            PanelButton("BASS BOOST", Icons.Default.GraphicEq, nvsReady && bassBoost, Modifier.weight(1f), enabled = nvsReady) {
+                onCommand("setbass", if (bassBoost) 0 else 1)
+            }
+            PanelButton("3D AUDIO", Icons.Default.SurroundSound, nvsReady && sound3d, Modifier.weight(1f), enabled = nvsReady) {
+                onCommand("set3d", if (sound3d) 0 else 1)
             }
         }
     }

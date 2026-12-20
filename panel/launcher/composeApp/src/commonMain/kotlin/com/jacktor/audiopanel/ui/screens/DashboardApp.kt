@@ -23,10 +23,17 @@ import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilterChip
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.Usb
+import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.GraphicEq
+import com.jacktor.audiopanel.ui.components.LinkBadge
+import com.jacktor.audiopanel.ui.components.PanelButton
+import com.jacktor.audiopanel.ui.theme.PowerOff
+import com.jacktor.audiopanel.ui.theme.PowerOn
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -52,7 +59,7 @@ import com.jacktor.audiopanel.repository.AmplifierRepository
 import com.jacktor.audiopanel.service.StatusFetcher
 import com.jacktor.audiopanel.service.TelemetryConnectionManager
 import com.jacktor.audiopanel.ui.components.AppDrawerDialog
-import com.jacktor.audiopanel.ui.components.AudioPipelineCard
+import com.jacktor.audiopanel.ui.components.AmplifierReadings
 import com.jacktor.audiopanel.ui.components.FirmwareFlashDialog
 import com.jacktor.audiopanel.ui.components.MediaPlaybackCard
 import com.jacktor.audiopanel.ui.components.SetupTerminalFragment
@@ -63,7 +70,6 @@ import com.jacktor.audiopanel.ui.components.TelemetryGaugeView
 import com.jacktor.audiopanel.ui.theme.IndustrialBackground
 import com.jacktor.audiopanel.ui.theme.IndustrialPrimary
 import com.jacktor.audiopanel.ui.theme.IndustrialSurface
-import com.jacktor.audiopanel.ui.theme.IndustrialTertiary
 import com.jacktor.audiopanel.ui.theme.IndustrialTheme
 import com.jacktor.audiopanel.ui.theme.JetBrainsMono
 import com.jacktor.audiopanel.utils.LanguageController
@@ -99,7 +105,8 @@ fun DashboardApp(ctx: PlatformContext) {
     val nvsSettings by repository.nvsSettings.collectAsState()
     val setupState by repository.setupState.collectAsState()
     val serialBridgeStatus by statusFetcher.serialBridgeStatus.collectAsState()
-    val audioDacStatus by statusFetcher.audioDacStatus.collectAsState()
+    val usbPresent by connMgr.isUsbPresent.collectAsState()
+    val bridgeOnline = serialBridgeStatus?.isRunning == true || isAmpAlive
     val panelIp by statusFetcher.panelIp.collectAsState()
     val flashProgress by statusFetcher.flashProgress.collectAsState()
     val trackInfo by ctx.deviceController.mediaTrack.collectAsState()
@@ -163,57 +170,42 @@ fun DashboardApp(ctx: PlatformContext) {
                     Scaffold(
                         containerColor = IndustrialBackground,
                         topBar = {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .background(IndustrialSurface)
-                                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Text("JACKTOR AUDIO", color = IndustrialPrimary, fontFamily = JetBrainsMono, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                    FilterChip(
-                                        selected = selectedTab == 0,
-                                        onClick = { selectedTab = 0 },
-                                        label = { Text(PanelStrings.tabAudioMedia(currentLang), fontFamily = JetBrainsMono, fontSize = 10.5.sp) }
-                                    )
-                                    FilterChip(
-                                        selected = selectedTab == 1,
-                                        onClick = { selectedTab = 1 },
-                                        label = { Text(PanelStrings.tabSystemAmp(currentLang), fontFamily = JetBrainsMono, fontSize = 10.5.sp) }
-                                    )
-                                }
-
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            BoxWithConstraints(Modifier.fillMaxWidth().background(IndustrialSurface)) {
+                                val compact = maxWidth < 800.dp
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (!compact) {
+                                        Text("JACKTOR", color = IndustrialPrimary, fontFamily = JetBrainsMono, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                                        Spacer(Modifier.width(4.dp))
+                                    }
+                                    LinkBadge("BRIDGE", Icons.Default.Cloud, bridgeOnline, compact, connMgr::refreshConnection)
+                                    LinkBadge("USB", Icons.Default.Usb, usbPresent || serialBridgeStatus?.hwExists == 1, compact)
+                                    LinkBadge("AMP", Icons.Default.Memory, isAmpAlive, compact)
+                                    Spacer(Modifier.weight(1f))
+                                    PanelButton(PanelStrings.tabAudioMedia(currentLang), Icons.Default.GraphicEq, selectedTab == 0, compact = compact) { selectedTab = 0 }
+                                    PanelButton(PanelStrings.tabSystemAmp(currentLang), Icons.Default.Memory, selectedTab == 1, compact = compact) { selectedTab = 1 }
+                                    Spacer(Modifier.weight(1f))
                                     Button(
                                         onClick = { handleCommand("power", !isPowerOn) },
-                                        colors = ButtonDefaults.buttonColors(containerColor = if (isPowerOn) IndustrialTertiary else Color(0xFF475569)),
+                                        colors = ButtonDefaults.buttonColors(containerColor = if (isPowerOn) PowerOn else PowerOff),
                                         shape = RoundedCornerShape(4.dp),
                                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                                         modifier = Modifier.requiredHeight(30.dp)
                                     ) {
                                         Icon(Icons.Default.PowerSettingsNew, contentDescription = "Power", tint = Color.Black, modifier = Modifier.size(16.dp))
                                         Spacer(modifier = Modifier.width(4.dp))
-                                        Text(if (isPowerOn) "ON" else "POWER", color = Color.Black, fontWeight = FontWeight.Bold, fontSize = 11.sp, fontFamily = JetBrainsMono)
+                                        Text("POWER", color = Color.Black, fontWeight = FontWeight.Bold, fontSize = 11.sp, fontFamily = JetBrainsMono)
                                     }
 
                                     if (ctx.deviceController.supportsAppDrawer) {
-                                        OutlinedButton(
-                                            onClick = {
-                                                installedApps = ctx.deviceController.getInstalledApps()
-                                                showAppDrawer = true
-                                            },
-                                            shape = RoundedCornerShape(4.dp),
-                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                                            modifier = Modifier.requiredHeight(30.dp)
-                                        ) {
-                                            Icon(Icons.Default.Apps, contentDescription = "Apps", tint = IndustrialPrimary, modifier = Modifier.size(16.dp))
-                                            Spacer(modifier = Modifier.width(4.dp))
-                                            Text("APPS", color = IndustrialPrimary, fontWeight = FontWeight.Bold, fontSize = 11.sp, fontFamily = JetBrainsMono)
+                                        PanelButton("APPS", Icons.Default.Apps, compact = compact) {
+                                            installedApps = ctx.deviceController.getInstalledApps()
+                                            showAppDrawer = true
                                         }
                                     }
-
                                     IconButton(onClick = { showSettings = true }, modifier = Modifier.size(34.dp)) {
                                         Icon(Icons.Default.Settings, contentDescription = "Settings", tint = IndustrialPrimary)
                                     }
@@ -236,8 +228,7 @@ fun DashboardApp(ctx: PlatformContext) {
                                     SpectrumAnalyzerView(
                                         bands = spectrumBands,
                                         mode = realtimeData.mode ?: "fft",
-                                        boxHeight = 148.dp,
-                                        modifier = Modifier.fillMaxWidth()
+                                        modifier = Modifier.fillMaxWidth().weight(1f)
                                     )
                                     StereoVuMeterView(
                                         vuL = realtimeData.vuL,
@@ -245,12 +236,10 @@ fun DashboardApp(ctx: PlatformContext) {
                                         clipping = realtimeData.clipping,
                                         modifier = Modifier.fillMaxWidth()
                                     )
-                                    AudioPipelineCard(
-                                        dacStatus = audioDacStatus,
-                                        btTelemetry = slowData.bt,
-                                        realtimeData = realtimeData,
-                                        channelMode = nvsSettings.chMode,
-                                        modifier = Modifier.fillMaxWidth().weight(1f)
+                                    AmplifierReadings(
+                                        data = realtimeData.takeIf { isAmpAlive },
+                                        stereoTemp = slowData.heatAb.takeIf { isAmpAlive },
+                                        modifier = Modifier.fillMaxWidth()
                                     )
                                 }
                                 MediaPlaybackCard(
@@ -258,6 +247,7 @@ fun DashboardApp(ctx: PlatformContext) {
                                     coverBitmap = coverBitmap,
                                     btTelemetry = slowData.bt,
                                     realtimeBtStatus = realtimeData.btStatus,
+                                    nvsReady = isAmpAlive && slowData.nvs != null,
                                     bassBoost = nvsSettings.bassBoost,
                                     sound3d = nvsSettings.audio3d,
                                     channelMode = nvsSettings.chMode,
@@ -283,6 +273,7 @@ fun DashboardApp(ctx: PlatformContext) {
                                 )
                                 SystemInfoCard(
                                     serialBridgeStatus = serialBridgeStatus,
+                                    bridgeOnline = bridgeOnline,
                                     panelIp = panelIp,
                                     apiBaseUrl = apiBaseUrl,
                                     connectionMode = connectionMode,
@@ -300,6 +291,7 @@ fun DashboardApp(ctx: PlatformContext) {
             if (showAppDrawer) {
                 AppDrawerDialog(
                     apps = installedApps,
+                    loadIcon = ctx.deviceController::loadAppIcon,
                     onDismiss = { showAppDrawer = false },
                     onLaunch = { ctx.deviceController.launchApp(it); showAppDrawer = false },
                     onAppInfo = { ctx.deviceController.openAppInfo(it) },

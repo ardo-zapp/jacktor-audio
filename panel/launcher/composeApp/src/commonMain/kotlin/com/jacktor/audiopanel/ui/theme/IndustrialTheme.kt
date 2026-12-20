@@ -13,6 +13,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
+val PowerOff = Color(0xFFE53935)
+val PowerOn = Color(0xFF10B981)
+val SelectedSurface = Color(0xFF162536)
 val IndustrialBackground = Color(0xFF0F1216)
 val IndustrialSurface = Color(0xFF181C22)
 val IndustrialSurfaceVariant = Color(0xFF222831)
@@ -51,7 +54,9 @@ val IndustrialShapes = Shapes(
 
 private val IndustrialDarkColorScheme = darkColorScheme(
     primary = IndustrialPrimary,
-    secondary = IndustrialSecondary,
+    secondary = IndustrialPrimary,
+    secondaryContainer = SelectedSurface,
+    onSecondaryContainer = IndustrialPrimary,
     tertiary = IndustrialTertiary,
     background = IndustrialBackground,
     surface = IndustrialSurface,

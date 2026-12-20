@@ -18,7 +18,7 @@ import com.jacktor.audiopanel.model.SerialBridgeStatus
 import com.jacktor.audiopanel.parser.TelemetryParser
 import com.jacktor.audiopanel.service.MediaNotificationListenerService
 import io.ktor.client.HttpClient
-import io.ktor.client.engine.cio.CIO
+import io.ktor.client.engine.android.Android
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -44,9 +44,11 @@ actual object PlatformLogger {
     actual fun e(tag: String, message: String) { Log.e(tag, message) }
 }
 
-actual fun createPlatformHttpClient(): HttpClient = HttpClient(CIO) {
+actual fun createPlatformHttpClient(): HttpClient = HttpClient(Android) {
     engine {
-        requestTimeout = 0 // Allow long-lived SSE streams
+        // BusyBox CGI streams responses until the connection closes.
+        connectTimeout = 4000
+        socketTimeout = 10000
     }
 }
 
@@ -167,6 +169,16 @@ class AndroidDeviceController(private val activity: Activity) : PlatformDeviceCo
             }
             .distinctBy { it.packageName }
             .sortedBy { it.label.lowercase() }
+    }
+
+    override suspend fun loadAppIcon(packageName: String): ImageBitmap? = withContext(Dispatchers.IO) {
+        runCatching {
+            val icon = activity.packageManager.getApplicationIcon(packageName)
+            val bitmap = android.graphics.Bitmap.createBitmap(96, 96, android.graphics.Bitmap.Config.ARGB_8888)
+            icon.setBounds(0, 0, bitmap.width, bitmap.height)
+            icon.draw(android.graphics.Canvas(bitmap))
+            bitmap.asImageBitmap()
+        }.getOrNull()
     }
 
     override fun launchApp(packageName: String): Boolean = try {

@@ -5,7 +5,7 @@ import com.jacktor.audiopanel.model.InstalledAppInfo
 import com.jacktor.audiopanel.model.MediaTrackInfo
 import com.jacktor.audiopanel.model.SerialBridgeStatus
 import io.ktor.client.HttpClient
-import io.ktor.client.engine.cio.CIO
+import io.ktor.client.engine.okhttp.OkHttp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -35,9 +35,13 @@ actual object PlatformLogger {
     actual fun e(tag: String, message: String) { System.err.println("[E/$tag] $message") }
 }
 
-actual fun createPlatformHttpClient(): HttpClient = HttpClient(CIO) {
+actual fun createPlatformHttpClient(): HttpClient = HttpClient(OkHttp) {
     engine {
-        requestTimeout = 0 // Allow long-lived SSE streams
+        // BusyBox CGI streams responses until the connection closes.
+        config {
+            connectTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
+            readTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+        }
     }
 }
 

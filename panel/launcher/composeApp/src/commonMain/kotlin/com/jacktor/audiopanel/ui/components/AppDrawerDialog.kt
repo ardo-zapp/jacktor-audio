@@ -13,7 +13,14 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -36,6 +43,7 @@ import com.jacktor.audiopanel.ui.theme.JetBrainsMono
 @Composable
 fun AppDrawerDialog(
     apps: List<InstalledAppInfo>,
+    loadIcon: suspend (String) -> ImageBitmap?,
     onDismiss: () -> Unit,
     onLaunch: (String) -> Unit,
     onAppInfo: (String) -> Unit,
@@ -60,9 +68,10 @@ fun AppDrawerDialog(
         ) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text("APP DRAWER (${filtered.size})", color = IndustrialPrimary, fontFamily = JetBrainsMono, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                Button(onClick = onDismiss) { Text("CLOSE", fontFamily = JetBrainsMono, fontSize = 11.sp) }
+                PanelButton("CLOSE", Icons.Default.Close, onClick = onDismiss)
             }
             OutlinedTextField(
+                leadingIcon = { Icon(Icons.Default.Search, null, tint = IndustrialPrimary) },
                 value = query,
                 onValueChange = { query = it },
                 label = { Text("Search apps...") },
@@ -81,13 +90,23 @@ fun AppDrawerDialog(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        val icon by produceState<ImageBitmap?>(null, app.packageName) {
+                            value = loadIcon(app.packageName)
+                        }
+                        val iconSize = Modifier.size(34.dp)
+                        icon?.let { Image(it, null, iconSize) }
+                            ?: Icon(Icons.Default.Apps, null, iconSize, tint = IndustrialPrimary)
+                        Column(modifier = Modifier.weight(1f).padding(horizontal = 8.dp)) {
                             Text(app.label, color = Color.White, fontFamily = JetBrainsMono, fontWeight = FontWeight.Bold, fontSize = 11.5.sp)
                             Text(app.packageName, color = Color(0xFF9CA3AF), fontFamily = JetBrainsMono, fontSize = 9.5.sp)
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("INFO", color = IndustrialPrimary, fontFamily = JetBrainsMono, fontSize = 10.sp, modifier = Modifier.clickable { onAppInfo(app.packageName) })
-                            Text("STOP", color = Color(0xFFEF4444), fontFamily = JetBrainsMono, fontSize = 10.sp, modifier = Modifier.clickable { onForceStop(app.packageName) })
+                            IconButton(onClick = { onAppInfo(app.packageName) }) {
+                                Icon(Icons.Default.Info, "App info", tint = IndustrialPrimary)
+                            }
+                            IconButton(onClick = { onForceStop(app.packageName) }) {
+                                Icon(Icons.Default.Stop, "Force stop", tint = Color(0xFFE53935))
+                            }
                         }
                     }
                 }

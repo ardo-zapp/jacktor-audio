@@ -8,7 +8,7 @@ The [Compose Multiplatform](composeApp/) client displays ESP32 telemetry on Andr
 | --- | --- |
 | [composeApp/src/commonMain/](composeApp/src/commonMain/) | Shared UI, settings, translations, telemetry models, parser, repository and Ktor connections |
 | [composeApp/src/androidMain/](composeApp/src/androidMain/) | Android platform services, Ktor, preferences and media listener |
-| [composeApp/src/desktopMain/](composeApp/src/desktopMain/) | JVM services, CIO, TCP client and local preferences |
+| [composeApp/src/desktopMain/](composeApp/src/desktopMain/) | JVM services, OkHttp, TCP client and local preferences |
 | [androidApp/](androidApp/) | Android HOME launcher entry point for `com.jacktor.audiopanel` |
 | [desktopApp/](desktopApp/) | Compose desktop entry point |
 | [gradle/libs.versions.toml](gradle/libs.versions.toml) | SDK, Kotlin, Compose and library versions |

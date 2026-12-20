@@ -12,6 +12,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.ui.graphics.vector.ImageVector
+import com.jacktor.audiopanel.ui.components.PanelButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -76,11 +81,11 @@ fun SettingsScreen(
     ) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Text("JACKTOR SETTINGS", color = IndustrialPrimary, fontFamily = JetBrainsMono, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-            OutlinedButton(onClick = onBack) { Text("BACK", fontFamily = JetBrainsMono) }
+            PanelButton("BACK", Icons.Default.Close, onClick = onBack)
         }
 
         // Endpoint & Mode Selector
-        SettingsCard(dict.apiEndpointTitle) {
+        SettingsCard(dict.apiEndpointTitle, Icons.Default.Lan) {
             Text(dict.apiEndpointDesc, color = Color(0xFF9CA3AF), fontSize = 11.sp)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(
@@ -125,7 +130,7 @@ fun SettingsScreen(
         }
 
         // Language
-        SettingsCard(dict.appLanguageTitle) {
+        SettingsCard(dict.appLanguageTitle, Icons.Default.Language) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 AppLanguage.entries.forEach { lang ->
                     FilterChip(
@@ -138,7 +143,7 @@ fun SettingsScreen(
         }
 
         // Hardware NVS Controls (Single Source of Truth)
-        SettingsCard("HARDWARE NVS CONTROLS") {
+        SettingsCard("HARDWARE NVS CONTROLS", Icons.Default.Tune) {
             if (!nvsReady) {
                 Text("Waiting for amplifier settings", color = Color.White)
                 return@SettingsCard
@@ -182,7 +187,7 @@ fun SettingsScreen(
         }
 
         // System Maintenance
-        SettingsCard("ESP32 ACTIONS") {
+        SettingsCard("ESP32 ACTIONS", Icons.Default.Memory) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = { onSimpleCommand("setup") }) { Text("RUN SELF-TEST", fontFamily = JetBrainsMono, fontSize = 11.sp) }
                 OutlinedButton(onClick = { onSimpleCommand("calibrate") }) { Text("CALIBRATE ADC", fontFamily = JetBrainsMono, fontSize = 11.sp) }
@@ -193,7 +198,7 @@ fun SettingsScreen(
 }
 
 @Composable
-private fun SettingsCard(title: String, content: @Composable () -> Unit) {
+private fun SettingsCard(title: String, icon: ImageVector, content: @Composable () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -202,7 +207,10 @@ private fun SettingsCard(title: String, content: @Composable () -> Unit) {
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Text(title, color = IndustrialPrimary, fontFamily = JetBrainsMono, fontWeight = FontWeight.Bold, fontSize = 11.5.sp)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Icon(icon, null, tint = IndustrialPrimary)
+            Text(title, color = IndustrialPrimary, fontFamily = JetBrainsMono, fontWeight = FontWeight.Bold, fontSize = 11.5.sp)
+        }
         content()
     }
 }

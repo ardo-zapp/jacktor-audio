@@ -154,7 +154,9 @@ class StatusFetcher(private val ctx: PlatformContext) {
             if (sb != null) {
                 val hasUsb = baseUrl() == AppConfig.DEFAULT_API_BASE_URL && ctx.socketClient.checkUsbHardwarePresent(sb.hwPort)
                 _serialBridgeStatus.value = if (hasUsb && sb.hwExists == 0) sb.copy(hwExists = 1) else sb
+                apiFetched = true
             }
         }
+        if (!apiFetched) _serialBridgeStatus.value = null
     }
 }

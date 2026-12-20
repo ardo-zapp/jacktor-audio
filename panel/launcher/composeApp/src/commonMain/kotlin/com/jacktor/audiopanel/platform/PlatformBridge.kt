@@ -33,7 +33,7 @@ expect object PlatformLogger {
 }
 
 /**
- * Platform-specific Ktor HttpClient factory (OkHttp on Android, CIO on Desktop JVM).
+ * Platform-specific Ktor HttpClient factory (Android engine on Android, OkHttp on desktop).
  */
 expect fun createPlatformHttpClient(): HttpClient
 
@@ -103,6 +103,7 @@ interface PlatformDeviceController {
 
     fun sendMediaTransport(action: String): Boolean
     fun getInstalledApps(): List<InstalledAppInfo>
+    suspend fun loadAppIcon(packageName: String): ImageBitmap? = null
     fun launchApp(packageName: String): Boolean
     fun openAppInfo(packageName: String): Boolean
     fun uninstallApp(packageName: String): Boolean
