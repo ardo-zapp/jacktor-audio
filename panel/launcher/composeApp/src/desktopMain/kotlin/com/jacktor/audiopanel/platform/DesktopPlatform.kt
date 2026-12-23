@@ -3,6 +3,7 @@ package com.jacktor.audiopanel.platform
 import androidx.compose.ui.graphics.ImageBitmap
 import com.jacktor.audiopanel.model.InstalledAppInfo
 import com.jacktor.audiopanel.model.MediaTrackInfo
+import com.jacktor.audiopanel.model.PanelPermissionStatus
 import com.jacktor.audiopanel.model.SerialBridgeStatus
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
@@ -26,6 +27,18 @@ import java.util.Properties
 
 actual object PlatformClock {
     actual fun nowMs(): Long = System.currentTimeMillis()
+    actual fun localOffsetSeconds(): Long =
+        java.util.TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 1000L
+    actual fun localTimeHms(): String {
+        val cal = java.util.Calendar.getInstance()
+        return String.format(
+            java.util.Locale.US,
+            "%02d:%02d:%02d",
+            cal.get(java.util.Calendar.HOUR_OF_DAY),
+            cal.get(java.util.Calendar.MINUTE),
+            cal.get(java.util.Calendar.SECOND)
+        )
+    }
 }
 
 actual object PlatformLogger {
@@ -113,8 +126,8 @@ class DesktopDeviceController : PlatformDeviceController {
 
     override val mediaTrack: StateFlow<MediaTrackInfo> = MutableStateFlow(MediaTrackInfo()).asStateFlow()
     override val coverBitmap: StateFlow<ImageBitmap?> = MutableStateFlow<ImageBitmap?>(null).asStateFlow()
+    override val permissionStatus: StateFlow<PanelPermissionStatus> = MutableStateFlow(PanelPermissionStatus()).asStateFlow()
 
-    override fun sendMediaTransport(action: String): Boolean = false
     override fun getInstalledApps(): List<InstalledAppInfo> = emptyList()
     override fun launchApp(packageName: String): Boolean = false
     override fun openAppInfo(packageName: String): Boolean = false

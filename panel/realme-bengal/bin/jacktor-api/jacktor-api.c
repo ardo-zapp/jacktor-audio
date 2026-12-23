@@ -1994,6 +1994,7 @@ static void handle_action_upload_file(const char *filename) {
 static void handle_action_flash_firmware(const char *port, int baud) {
     if (!port || !port[0]) port = "/dev/ttyUSB0";
     if (baud <= 0) baud = 921600;
+    setvbuf(stdout, NULL, _IONBF, 0);
 
     printf("Content-Type: text/plain; charset=utf-8\r\n");
     printf("Access-Control-Allow-Origin: *\r\n");
@@ -2032,6 +2033,12 @@ static void handle_action_flash_firmware(const char *port, int baud) {
         return;
     }
     const char *lock = FLASH_LOCK_FILE;
+    struct stat lock_st;
+    if (stat(lock, &lock_st) == 0 && (time(NULL) - lock_st.st_mtime) > 180) {
+        system("killall -9 esputil >/dev/null 2>&1");
+        unlink(lock);
+        flash_log_append("[JACKTOR-FLASH] Cleared stale flash lock (>180s).");
+    }
     int lfd = open(lock, O_CREAT | O_WRONLY | O_EXCL | O_CLOEXEC, 0600);
     if (lfd < 0) {
         cleanup_staging_dir(dir);
@@ -2074,26 +2081,81 @@ static void handle_action_flash_firmware(const char *port, int baud) {
     }
     fflush(stdout);
 
-    FILE *pfp = popen(cmd, "r");
-    if (!pfp) {
-        printf("[JACKTOR-FLASH-ERROR] Failed to execute esputil flasher!\n");
+    int pipefd[2];
+    if (pipe(pipefd) != 0) {
+        printf("[JACKTOR-FLASH-ERROR] Failed to create pipe for esputil!\n");
         fflush(stdout);
         cleanup_staging_dir(dir);
         unlink(lock);
-        flash_log_append("[JACKTOR-FLASH-ERROR] Failed to execute esputil flasher!");
-        flash_status_write(0, "error", "ESP32", 16, "Failed to execute esputil flasher");
+        flash_log_append("[JACKTOR-FLASH-ERROR] Failed to create pipe for esputil!");
+        flash_status_write(0, "error", "ESP32", 16, "Failed to create pipe");
         system("/data/adb/modules/jacktor-audio-framework/system/bin/serial-bridge start >/dev/null 2>&1 &");
         return;
     }
+
+    pid_t child_pid = fork();
+    if (child_pid < 0) {
+        close(pipefd[0]);
+        close(pipefd[1]);
+        printf("[JACKTOR-FLASH-ERROR] Failed to fork esputil flasher!\n");
+        fflush(stdout);
+        cleanup_staging_dir(dir);
+        unlink(lock);
+        flash_log_append("[JACKTOR-FLASH-ERROR] Failed to fork esputil flasher!");
+        flash_status_write(0, "error", "ESP32", 16, "Failed to fork esputil flasher");
+        system("/data/adb/modules/jacktor-audio-framework/system/bin/serial-bridge start >/dev/null 2>&1 &");
+        return;
+    }
+    if (child_pid == 0) {
+        close(pipefd[0]);
+        dup2(pipefd[1], STDOUT_FILENO);
+        dup2(pipefd[1], STDERR_FILENO);
+        close(pipefd[1]);
+        execl("/bin/sh", "sh", "-c", cmd, (char *)NULL);
+        _exit(127);
+    }
+    close(pipefd[1]);
 
     char chunk_buf[256];
     char line_buf[512];
     size_t line_len = 0;
     int last_pct = 18;
+    int stalled = 0;
     const char *cur_file = "bootloader.bin";
-    int pfd = fileno(pfp);
-    ssize_t n;
-    while ((n = read(pfd, chunk_buf, sizeof(chunk_buf) - 1)) > 0) {
+    int pfd = pipefd[0];
+    struct timespec ts_start, ts_last, ts_now;
+    clock_gettime(CLOCK_MONOTONIC, &ts_start);
+    ts_last = ts_start;
+
+    for (;;) {
+        clock_gettime(CLOCK_MONOTONIC, &ts_now);
+        long long elapsed_s = (long long)(ts_now.tv_sec - ts_start.tv_sec);
+        long long idle_s = (long long)(ts_now.tv_sec - ts_last.tv_sec);
+        if (elapsed_s >= 120 || idle_s >= 25) {
+            stalled = 1;
+            break;
+        }
+        long long wait_s = 25 - idle_s;
+        if (wait_s > 120 - elapsed_s) wait_s = 120 - elapsed_s;
+        if (wait_s < 1) wait_s = 1;
+
+        fd_set rfds;
+        FD_ZERO(&rfds);
+        FD_SET(pfd, &rfds);
+        struct timeval tv = {.tv_sec = (time_t)wait_s, .tv_usec = 0};
+        int sret = select(pfd + 1, &rfds, NULL, NULL, &tv);
+        if (sret < 0) {
+            if (errno == EINTR) continue;
+            stalled = 1;
+            break;
+        }
+        if (sret == 0) {
+            stalled = 1;
+            break;
+        }
+        ssize_t n = read(pfd, chunk_buf, sizeof(chunk_buf) - 1);
+        if (n <= 0) break;
+        clock_gettime(CLOCK_MONOTONIC, &ts_last);
         chunk_buf[n] = '\0';
         fwrite(chunk_buf, 1, n, stdout);
         fflush(stdout);
@@ -2120,7 +2182,7 @@ static void handle_action_flash_firmware(const char *port, int baud) {
                             if (overall > last_pct) last_pct = overall;
                             flash_status_write(1, "flashing", cur_file, last_pct, line_buf);
                         }
-                    } else if (strstr(line_buf, "Erasing") || strstr(line_buf, "Written")) {
+                    } else if (strstr(line_buf, "Erasing") || strstr(line_buf, "Written") || strstr(line_buf, "Verified") || strstr(line_buf, "Syncing")) {
                         flash_status_write(1, "flashing", cur_file, last_pct, line_buf);
                     }
                     line_len = 0;
@@ -2134,8 +2196,27 @@ static void handle_action_flash_firmware(const char *port, int baud) {
         line_buf[line_len] = '\0';
         flash_log_append(line_buf);
     }
-    int exit_code = pclose(pfp);
-    int flash_ok = (exit_code == 0);
+    close(pfd);
+    int exit_code = -1;
+    int flash_ok = 0;
+    if (stalled) {
+        kill(child_pid, SIGKILL);
+        int wstatus = 0;
+        waitpid(child_pid, &wstatus, 0);
+        printf("\n[JACKTOR-FLASH-ERROR] Flasher stalled (timeout)\n");
+        fflush(stdout);
+        flash_log_append("[JACKTOR-FLASH-ERROR] Flasher stalled (timeout)");
+        cleanup_staging_dir(dir);
+        unlink(lock);
+        flash_status_write(0, "error", "ESP32", last_pct, "Flasher stalled (timeout)");
+        system("/data/adb/modules/jacktor-audio-framework/system/bin/serial-bridge start >/dev/null 2>&1 &");
+        return;
+    } else {
+        int wstatus = 0;
+        waitpid(child_pid, &wstatus, 0);
+        exit_code = WIFEXITED(wstatus) ? WEXITSTATUS(wstatus) : -1;
+        flash_ok = WIFEXITED(wstatus) && WEXITSTATUS(wstatus) == 0;
+    }
 
     // Always clean up RAM staging directory immediately (success or failure)
     cleanup_staging_dir(dir);
@@ -3030,7 +3111,7 @@ int main(int argc, char **argv) {
                 (void)res;
             } else if (strcmp(mode_str, "auto") == 0) {
                 int is_amp_on = 0;
-                FILE *f = fopen("/data/adb/modules/jacktor-audio-framework/cache/telemetry.json", "r");
+                FILE *f = fopen(TELEMETRY_CACHE, "r");
                 if (f) {
                     char tbuf[4096];
                     size_t nr = fread(tbuf, 1, sizeof(tbuf) - 1, f);

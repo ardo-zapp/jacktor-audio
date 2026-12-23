@@ -35,7 +35,7 @@ flowchart TD
 - **Universal Root** uses the device's own kernel and partition images. Confirm that the connected CP210x adapter exposes a usable TTY. GKI build targets cover 5.10, 5.15, 6.1, and 6.6. Each kernel build still needs runtime validation.
 - **Android Bridge** can stream serial telemetry without a kernel module. The Bridge API supports authenticated commands and ESP32 firmware writes. The on-device sync test only checks the bootloader handshake. Flashing has been tested with a simulated ROM.
 - **Realme Bengal** includes device-specific partition images, OTG handling, and audio tuning. Use those images only on the matching RMX2195 variant.
-- **Shared firmware** sends FFT frames (`rt`) at 20 Hz and hardware status (`hz1`) at 1 Hz. The ESP32 stores persistent amplifier settings in NVS.
+- **Shared firmware** sends FFT frames (`rt`) at 12 Hz (with `round1()` formatting) and hardware status (`hz1`) at 1 Hz. The ESP32 stores persistent amplifier settings in NVS.
 
 See the [panel directory](panel/) for the individual projects. The launcher, WebUI and Python tools share the `auth_login`, `amp_cmd` and `stream` actions. Root-only system controls require a native module.
 
@@ -51,7 +51,7 @@ See the [panel directory](panel/) for the individual projects. The launcher, Web
   - **1-Wire Bus (GPIO 27)**: Communicates with multi-drop **DS18B20 digital temperature sensors** mapped dynamically via unique 64-bit hardware ROM addresses to measure Stereo Amplifier, Subwoofer Amplifier, and SMPS power supply temperatures independently.
   - **Hardware SQW 1 Hz Colon Pacing**: Eliminates timer jitter by utilizing physical SQW square-wave interrupt pulses (GPIO 36) from the DS3231 RTC to drive the TM1637 7-segment display clock colon without software drift.
 * **Fail-Safe Hardware Protection**: Active over-temperature trip (OTP 85°C), under-voltage lockout (UVLO), DC offset fault detection, sequential soft-start SMPS relay control, and speaker disconnect muting.
-* **High-Speed Telemetry Link**: Continuous serialization of real-time audio FFT frames (`rt` at 20 Hz) and hardware health telemetry (`hz1` at 1 FPS) across UART0 strictly at **921,600 bps**.
+* **High-Speed Telemetry Link**: Continuous serialization of real-time audio FFT frames (`rt` at 12 Hz) and hardware health telemetry (`hz1` at 1 FPS) across UART0 strictly at **921,600 bps**, with one-way Panel → ESP32 RTC auto-sync.
 
 ### 2.2 USB serial transport
 
@@ -61,7 +61,8 @@ The root profiles use a Linux TTY. Universal Root can use an existing kernel dri
 
 - The module ships ARM64 Musl tools for audio, USB, telemetry, and ESP32 flashing.
 - `serial-bridge` shares the UART stream at 921,600 bps through local TCP port 7777 and the `/dev/ttyESP` pseudo-terminal.
-- BusyBox `httpd` serves the WebUI on port 80. The `jacktor-api` CGI program handles authentication, commands, SSE telemetry and firmware updates. Use these HTTP services only on a trusted network.
+- BusyBox `httpd` serves the WebUI on port 80. The `jacktor-api` CGI program handles authentication, commands, SSE telemetry, and RAM-staged ESP32 firmware updates (25s stall watchdog, 120s total deadline, and `esputil` post-write readback verification). Use these HTTP services only on a trusted network.
+- The Android launcher (`panel/launcher/`) includes a silent `TYPE_APPLICATION_OVERLAY` service for Boot/Flash terminals over any app, 4-tier permission elevation (Module → Root → Shizuku → Guided Manual UI), panel-focused settings, fullscreen app drawer with adaptive shortcut icon contrast, and strict verified-ON Power button behavior.
 
 ---
 

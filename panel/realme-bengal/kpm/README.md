@@ -45,9 +45,10 @@ On the Realme Bengal kernel (`4.19.152-perf+`), this is resolved exactly at offs
 * Matches multiple CP210x hardware devices (CP2101, CP2102, CP2104, CP2105 Dual UART, CP2108 Quad UART, CP2109).
 
 ### 2.4 Memory Locking & Lifespan Safety
-* **Exact Kernel Slab Allocation**: DMA buffers (`rx_buf` 512 B, `tx_buf` 4096 B, `cp210x_ctrl_buf` 64 B, `tx_ring` 16 KB) and URBs (`usb_alloc_urb`) are allocated using exact Linux 4.19 GFP flags:
+* **Exact Kernel Slab Allocation**: DMA buffers (`rx_buf` 2048 B, `tx_buf` 4096 B, `cp210x_ctrl_buf` 64 B, `tx_ring` 16 KB) and URBs (`usb_alloc_urb`) are allocated using exact Linux 4.19 GFP flags:
   * `GFP_KERNEL = 0x6000c0u`
   * `GFP_ATOMIC = 0x280020u`
+* **Low-Latency Bulk-IN Polling**: `usb_serial_rx_thread()` uses a 10ms `usb_bulk_msg` timeout and forwards valid partial reads returned on `-ETIMEDOUT` (`-110`) directly to the TTY flip buffer, preventing dropped bytes during burst telemetry (e.g. `hz1` frames @ 921,600 bps).
 * **In-Flight Reference Guard**: All read/write and control transactions pass through `slot_io_enter()` and `slot_io_exit()` tracking `slot->io_in_flight` to prevent any kernel use-after-free or null-pointer dereference during high data rates (921,600 bps).
 
 ### 2.5 Hotplug Disconnect Safety

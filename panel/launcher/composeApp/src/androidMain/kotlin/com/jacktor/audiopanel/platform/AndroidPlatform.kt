@@ -1,6 +1,8 @@
 package com.jacktor.audiopanel.platform
 
 import android.app.Activity
+import android.media.AudioManager
+import android.view.KeyEvent
 import android.content.Context
 import android.content.Intent
 import android.net.LocalSocket
@@ -12,11 +14,13 @@ import android.view.WindowManager
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import com.jacktor.audiopanel.AppConfig
+import com.jacktor.audiopanel.model.AppShortcutInfo
 import com.jacktor.audiopanel.model.InstalledAppInfo
 import com.jacktor.audiopanel.model.MediaTrackInfo
+import com.jacktor.audiopanel.model.PanelPermissionStatus
 import com.jacktor.audiopanel.model.SerialBridgeStatus
 import com.jacktor.audiopanel.parser.TelemetryParser
-import com.jacktor.audiopanel.service.MediaNotificationListenerService
+import com.jacktor.audiopanel.service.MediaAction
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.android.Android
 import kotlinx.coroutines.Dispatchers
@@ -30,11 +34,24 @@ import kotlinx.coroutines.withContext
 import java.io.BufferedReader
 import java.io.File
 import java.io.InputStreamReader
+import java.lang.ref.WeakReference
 import java.io.PrintWriter
 import java.net.Socket
 
 actual object PlatformClock {
     actual fun nowMs(): Long = System.currentTimeMillis()
+    actual fun localOffsetSeconds(): Long =
+        java.util.TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 1000L
+    actual fun localTimeHms(): String {
+        val cal = java.util.Calendar.getInstance()
+        return String.format(
+            java.util.Locale.US,
+            "%02d:%02d:%02d",
+            cal.get(java.util.Calendar.HOUR_OF_DAY),
+            cal.get(java.util.Calendar.MINUTE),
+            cal.get(java.util.Calendar.SECOND)
+        )
+    }
 }
 
 actual object PlatformLogger {
@@ -134,7 +151,26 @@ class AndroidLocalSocketClient : LocalSocketClient {
     }
 }
 
-class AndroidDeviceController(private val activity: Activity) : PlatformDeviceController {
+class AndroidDeviceController(private val appContext: Context) : PlatformDeviceController {
+    private var hostActivityRef: WeakReference<Activity>? = null
+
+    fun attachActivity(activity: Activity?) {
+        hostActivityRef = if (activity != null) WeakReference(activity) else null
+    }
+
+    private fun startIntentSafe(intent: Intent): Boolean = try {
+        val host = hostActivityRef?.get()
+        if (host != null) {
+            host.startActivity(intent)
+        } else {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            appContext.startActivity(intent)
+        }
+        true
+    } catch (_: Exception) {
+        false
+    }
+
     override val platformName: String = "Android (${android.os.Build.MODEL})"
     override val supportsAppDrawer: Boolean = true
     override val supportsRootShell: Boolean = true
@@ -155,25 +191,89 @@ class AndroidDeviceController(private val activity: Activity) : PlatformDeviceCo
         }
     }
 
-    override fun sendMediaTransport(action: String): Boolean =
-        MediaNotificationListenerService.sendTransportControl(action)
+    override val supportsLocalMedia = true
+
+    override fun sendLocalMedia(action: MediaAction): Boolean {
+        val audio = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
+        return try {
+            when (action) {
+                MediaAction.VOLUME_DOWN, MediaAction.VOLUME_UP -> {
+                    val direction = if (action == MediaAction.VOLUME_UP) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER
+                    audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, AudioManager.FLAG_SHOW_UI)
+                }
+                else -> {
+                    val code = when (action) {
+                        MediaAction.PREVIOUS -> KeyEvent.KEYCODE_MEDIA_PREVIOUS
+                        MediaAction.PLAY_PAUSE -> KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+                        MediaAction.NEXT -> KeyEvent.KEYCODE_MEDIA_NEXT
+                        else -> return false
+                    }
+                    audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
+                    audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
+                }
+            }
+            true
+        } catch (e: SecurityException) {
+            Log.w("JacktorMedia", "Media action rejected: $action", e)
+            false
+        }
+    }
 
     override fun getInstalledApps(): List<InstalledAppInfo> {
-        val pm = activity.packageManager
+        val pm = appContext.packageManager
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         return pm.queryIntentActivities(intent, 0)
             .map {
                 val pkg = it.activityInfo.packageName
                 val label = it.loadLabel(pm).toString()
-                InstalledAppInfo(label = label, packageName = pkg, isSystemApp = false)
+                val isSys = (it.activityInfo.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0
+                InstalledAppInfo(label = label, packageName = pkg, isSystemApp = isSys)
             }
             .distinctBy { it.packageName }
             .sortedBy { it.label.lowercase() }
     }
 
+    override fun getAppShortcuts(packageName: String): List<AppShortcutInfo> {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.N_MR1) return emptyList()
+        return try {
+            val launcherApps = appContext.getSystemService(Context.LAUNCHER_APPS_SERVICE) as? android.content.pm.LauncherApps
+                ?: return emptyList()
+            val query = android.content.pm.LauncherApps.ShortcutQuery().apply {
+                setPackage(packageName)
+                setQueryFlags(
+                    android.content.pm.LauncherApps.ShortcutQuery.FLAG_MATCH_DYNAMIC or
+                        android.content.pm.LauncherApps.ShortcutQuery.FLAG_MATCH_MANIFEST or
+                        android.content.pm.LauncherApps.ShortcutQuery.FLAG_MATCH_PINNED
+                )
+            }
+            val list = launcherApps.getShortcuts(query, android.os.Process.myUserHandle()) ?: return emptyList()
+            list.take(6).mapNotNull { info ->
+                val lbl = (info.shortLabel ?: info.longLabel)?.toString()?.trim().orEmpty()
+                if (lbl.isEmpty()) null
+                else AppShortcutInfo(id = info.id, packageName = info.`package`, label = lbl)
+            }
+        } catch (_: SecurityException) {
+            emptyList()
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    override fun launchAppShortcut(packageName: String, shortcutId: String): Boolean {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.N_MR1) return false
+        return try {
+            val launcherApps = appContext.getSystemService(Context.LAUNCHER_APPS_SERVICE) as? android.content.pm.LauncherApps
+                ?: return false
+            launcherApps.startShortcut(packageName, shortcutId, null, null, android.os.Process.myUserHandle())
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     override suspend fun loadAppIcon(packageName: String): ImageBitmap? = withContext(Dispatchers.IO) {
         runCatching {
-            val icon = activity.packageManager.getApplicationIcon(packageName)
+            val icon = appContext.packageManager.getApplicationIcon(packageName)
             val bitmap = android.graphics.Bitmap.createBitmap(96, 96, android.graphics.Bitmap.Config.ARGB_8888)
             icon.setBounds(0, 0, bitmap.width, bitmap.height)
             icon.draw(android.graphics.Canvas(bitmap))
@@ -181,25 +281,89 @@ class AndroidDeviceController(private val activity: Activity) : PlatformDeviceCo
         }.getOrNull()
     }
 
-    override fun launchApp(packageName: String): Boolean = try {
-        val intent = activity.packageManager.getLaunchIntentForPackage(packageName)
-        if (intent != null) {
-            activity.startActivity(intent)
-            true
-        } else false
-    } catch (_: Exception) { false }
+    override suspend fun loadShortcutIcon(packageName: String, shortcutId: String): ImageBitmap? = withContext(Dispatchers.IO) {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.N_MR1) return@withContext null
+        runCatching {
+            val launcherApps = appContext.getSystemService(Context.LAUNCHER_APPS_SERVICE) as? android.content.pm.LauncherApps
+                ?: return@runCatching null
+            val query = android.content.pm.LauncherApps.ShortcutQuery().apply {
+                setPackage(packageName)
+                setShortcutIds(listOf(shortcutId))
+                setQueryFlags(
+                    android.content.pm.LauncherApps.ShortcutQuery.FLAG_MATCH_DYNAMIC or
+                        android.content.pm.LauncherApps.ShortcutQuery.FLAG_MATCH_MANIFEST or
+                        android.content.pm.LauncherApps.ShortcutQuery.FLAG_MATCH_PINNED
+                )
+            }
+            val info = launcherApps.getShortcuts(query, android.os.Process.myUserHandle())?.firstOrNull()
+                ?: return@runCatching null
+            val drawable = launcherApps.getShortcutIconDrawable(info, android.util.DisplayMetrics.DENSITY_XHIGH)
+                ?: return@runCatching null
+            val bitmap = android.graphics.Bitmap.createBitmap(72, 72, android.graphics.Bitmap.Config.ARGB_8888)
+            drawable.setBounds(0, 0, bitmap.width, bitmap.height)
+            drawable.draw(android.graphics.Canvas(bitmap))
 
-    override fun openAppInfo(packageName: String): Boolean = try {
-        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
-        activity.startActivity(intent)
-        true
-    } catch (_: Exception) { false }
+            // Inspect inner-circle opacity and perceived luminance of visible pixels
+            val cx = 36
+            val cy = 36
+            val rSq = 914 // r = 30.24
+            var totalInCircle = 0
+            var opaqueInCircle = 0
+            var visibleCount = 0
+            var lumaSum = 0.0
+            val pixels = IntArray(72 * 72)
+            bitmap.getPixels(pixels, 0, 72, 0, 0, 72, 72)
+            for (y in 0 until 72) {
+                val dy = y - cy
+                for (x in 0 until 72) {
+                    val dx = x - cx
+                    val c = pixels[y * 72 + x]
+                    val a = (c ushr 24) and 0xFF
+                    if (dx * dx + dy * dy <= rSq) {
+                        totalInCircle++
+                        if (a >= 200) opaqueInCircle++
+                    }
+                    if (a >= 64) {
+                        val r = (c ushr 16) and 0xFF
+                        val g = (c ushr 8) and 0xFF
+                        val b = c and 0xFF
+                        lumaSum += 0.299 * r + 0.587 * g + 0.114 * b
+                        visibleCount++
+                    }
+                }
+            }
+            val needsBg = visibleCount > 0 && totalInCircle > 0 &&
+                (opaqueInCircle.toFloat() / totalInCircle.toFloat()) < 0.78f
+            if (needsBg) {
+                val avgLuma = (lumaSum / visibleCount).toFloat()
+                val bgColor = if (avgLuma < 120f) 0xFFE5E7EB.toInt() else 0xFF252D3A.toInt()
+                val outBitmap = android.graphics.Bitmap.createBitmap(72, 72, android.graphics.Bitmap.Config.ARGB_8888)
+                val canvas = android.graphics.Canvas(outBitmap)
+                val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                    color = bgColor
+                    style = android.graphics.Paint.Style.FILL
+                }
+                canvas.drawCircle(36f, 36f, 36f, paint)
+                drawable.setBounds(12, 12, 60, 60)
+                drawable.draw(canvas)
+                bitmap.recycle()
+                outBitmap.asImageBitmap()
+            } else {
+                bitmap.asImageBitmap()
+            }
+        }.getOrNull()
+    }
 
-    override fun uninstallApp(packageName: String): Boolean = try {
-        val intent = Intent(Intent.ACTION_DELETE, Uri.parse("package:$packageName"))
-        activity.startActivity(intent)
-        true
-    } catch (_: Exception) { false }
+    override fun launchApp(packageName: String): Boolean {
+        val intent = appContext.packageManager.getLaunchIntentForPackage(packageName) ?: return false
+        return startIntentSafe(intent)
+    }
+
+    override fun openAppInfo(packageName: String): Boolean =
+        startIntentSafe(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+
+    override fun uninstallApp(packageName: String): Boolean =
+        startIntentSafe(Intent(Intent.ACTION_DELETE, Uri.parse("package:$packageName")))
 
     override fun forceStopApp(packageName: String): Boolean =
         runSu("am force-stop $packageName").first == 0
@@ -210,20 +374,77 @@ class AndroidDeviceController(private val activity: Activity) : PlatformDeviceCo
     }
 
     override fun keepScreenOn(enabled: Boolean) {
-        activity.runOnUiThread {
-            if (enabled) activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            else activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        val host = hostActivityRef?.get() ?: return
+        host.runOnUiThread {
+            if (enabled) host.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            else host.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
     }
+
+    private val _permissionStatus = MutableStateFlow(PanelPermissionStatus())
+    override val permissionStatus: StateFlow<PanelPermissionStatus> = _permissionStatus.asStateFlow()
+
+    var onRefreshPermissions: (() -> Unit)? = null
+    var onAttemptAutoGrant: (() -> Unit)? = null
+    var onRequestNotificationPermission: (() -> Boolean)? = null
+    var onRequestShizukuPermission: (() -> Boolean)? = null
+
+    fun updatePermissionStatus(status: PanelPermissionStatus) {
+        _permissionStatus.value = status
+    }
+
+    override fun refreshPermissionStatus() {
+        onRefreshPermissions?.invoke()
+    }
+
+    override fun attemptAutoGrantPermissions() {
+        onAttemptAutoGrant?.invoke()
+    }
+
+    override fun requestNotificationPermission(): Boolean =
+        onRequestNotificationPermission?.invoke() ?: false
+
+    override fun openNotificationListenerSettings(): Boolean =
+        startIntentSafe(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+
+    override fun openBatteryOptimizationSettings(): Boolean {
+        val direct = Intent(
+            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+            Uri.parse("package:${appContext.packageName}")
+        )
+        return startIntentSafe(direct) ||
+            startIntentSafe(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+    }
+
+    override fun requestShizukuPermission(): Boolean =
+        onRequestShizukuPermission?.invoke() ?: false
+
+    override fun openShizukuApp(): Boolean =
+        launchApp("moe.shizuku.privileged.api")
+
+    override fun canDrawOverlays(): Boolean =
+        Settings.canDrawOverlays(appContext)
+
+    override fun openOverlaySettings(): Boolean =
+        startIntentSafe(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${appContext.packageName}")))
+
+    override fun openSystemSettings(): Boolean =
+        startIntentSafe(Intent(Settings.ACTION_SETTINGS))
+
+    override fun openHomeSettings(): Boolean =
+        startIntentSafe(Intent(Settings.ACTION_HOME_SETTINGS))
 
     override fun runShellCommand(command: String): Pair<Int, String> = runSu(command)
 }
 
-class AndroidPlatformContext(activity: Activity) : PlatformContext {
-    override val storage: PlatformStorage = AndroidPlatformStorage(activity.applicationContext)
+class AndroidPlatformContext(context: Context) : PlatformContext {
+    private val appContext: Context = context.applicationContext
+    override val storage: PlatformStorage = AndroidPlatformStorage(appContext)
     override val sessionStore: PanelSessionStore = AndroidPanelSessionStore(storage)
     override val socketClient: LocalSocketClient = AndroidLocalSocketClient()
-    override val deviceController: AndroidDeviceController = AndroidDeviceController(activity)
+    override val deviceController: AndroidDeviceController = AndroidDeviceController(appContext).apply {
+        if (context is Activity) attachActivity(context)
+    }
     override val httpClient: HttpClient = createPlatformHttpClient()
 }
 

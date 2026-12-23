@@ -781,8 +781,8 @@ start_serial_bridge() {
             start_webui_server
         fi
 
-        # Maintain Serial Telemetry Bridge Daemon
-        if ! pgrep -f "serial-bridge" >/dev/null 2>&1; then
+        # Maintain Serial Telemetry Bridge Daemon (skip while firmware flashing lock is held)
+        if [ ! -f /tmp/jacktor_flashing.lock ] && [ ! -f /data/local/tmp/jacktor_flashing.lock ] && ! pgrep -f "serial-bridge" >/dev/null 2>&1; then
             start_serial_bridge
         fi
 
@@ -811,10 +811,47 @@ start_serial_bridge() {
     done
 ) >/dev/null 2>&1 &
 
+grant_panel_app_permissions() {
+    (
+        i=0
+        while [ "$i" -lt 30 ] && [ "$(getprop sys.boot_completed)" != "1" ]; do
+            sleep 1
+            i=$((i + 1))
+        done
+        PKG="com.jacktor.audiopanel"
+        LISTENER="${PKG}/${PKG}.service.MediaNotificationListenerService"
+        pm path "$PKG" >/dev/null 2>&1 || exit 0
+        for p in \
+            android.permission.POST_NOTIFICATIONS \
+            android.permission.READ_EXTERNAL_STORAGE \
+            android.permission.WRITE_EXTERNAL_STORAGE; do
+            pm grant "$PKG" "$p" >/dev/null 2>&1 || true
+        done
+        for op in \
+            SYSTEM_ALERT_WINDOW \
+            WRITE_SECURE_SETTINGS \
+            MANAGE_EXTERNAL_STORAGE \
+            REQUEST_INSTALL_PACKAGES \
+            RUN_IN_BACKGROUND \
+            RUN_ANY_IN_BACKGROUND; do
+            appops set "$PKG" "$op" allow >/dev/null 2>&1 || true
+        done
+        dumpsys deviceidle whitelist "+$PKG" >/dev/null 2>&1 || true
+        CURR="$(settings get secure enabled_notification_listeners 2>/dev/null)"
+        case "$CURR" in
+            *"$LISTENER"*) ;;
+            ""|"null") settings put secure enabled_notification_listeners "$LISTENER" >/dev/null 2>&1 || true ;;
+            *) settings put secure enabled_notification_listeners "${CURR}:${LISTENER}" >/dev/null 2>&1 || true ;;
+        esac
+        log "Granted default panel app permissions (Tier 1: Module)."
+    ) >/dev/null 2>&1 &
+}
+
 # ------------------------------------------------------------------------------
 # 8. Start WebUI HTTP Server (Port 80) & Serial Telemetry Bridge
 # ------------------------------------------------------------------------------
 start_webui_server
 start_serial_bridge
+grant_panel_app_permissions
 
 log "=== Jacktor Audio Framework Service Initialized Successfully ==="

@@ -530,7 +530,7 @@ static void handle_telemetry_line(const char *line, int *last_amp_pwr) {
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
     long long ms = t.tv_sec*1000LL + t.tv_nsec/1000000;
-    if (ms - last_ms >= 300) {
+    if (ms - last_ms >= 1000) {
         last_ms = ms;
         int cache_fd = open(TELEM_CACHE_TMP, O_CREAT|O_TRUNC|O_WRONLY|O_NOFOLLOW|O_CLOEXEC, 0644);
         FILE *tf = cache_fd >= 0 ? fdopen(cache_fd, "w") : NULL;
@@ -748,15 +748,19 @@ static void run_multiplexer_daemon(void) {
                             if (ch == '\n' || ch == '\r') {
                                 if (dropping) { dropping = 0; continue; }
                                 if (line_len > 0) {
-                                    line_buf[line_len] = '\n';
-                                    for (int c = 0; c < MAX_CLIENTS; c++) {
-                                        if (client_fds[c] >= 0) {
-                                            enqueue(&peers[c], line_buf, line_len + 1);
-                                        }
-                                    }
-                                    if (pty_master_fd >= 0) enqueue(&peers[MAX_CLIENTS], line_buf, line_len+1);
                                     line_buf[line_len] = '\0';
-                                    handle_telemetry_line(line_buf, &last_amp_pwr);
+                                    int is_truncated_json = (line_buf[0] != '{' && strstr(line_buf, "\":") != NULL);
+                                    if (!is_truncated_json) {
+                                        line_buf[line_len] = '\n';
+                                        for (int c = 0; c < MAX_CLIENTS; c++) {
+                                            if (client_fds[c] >= 0) {
+                                                enqueue(&peers[c], line_buf, line_len + 1);
+                                            }
+                                        }
+                                        if (pty_master_fd >= 0) enqueue(&peers[MAX_CLIENTS], line_buf, line_len+1);
+                                        line_buf[line_len] = '\0';
+                                        handle_telemetry_line(line_buf, &last_amp_pwr);
+                                    }
                                     line_len = 0;
                                 }
                             } else {
@@ -898,7 +902,8 @@ static int stop_bridge(void) {
 }
 
 static int start_bridge(void) {
-    if (access("/data/local/tmp/jacktor_flashing.lock", F_OK) == 0) {
+    if (access("/tmp/jacktor_flashing.lock", F_OK) == 0 ||
+        access("/data/local/tmp/jacktor_flashing.lock", F_OK) == 0) {
         printf("MAINTENANCE_LOCKED\n");
         return 0;
     }

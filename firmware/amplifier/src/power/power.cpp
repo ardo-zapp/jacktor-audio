@@ -246,18 +246,24 @@ static void applyBtHardware(uint32_t now) {
     btPowerOnMs = 0;
   }
   if (btHardCycling) return;
-  const bool shouldPowerQcc = powerIsOn() && !blocked && btEn && !safeModeActive;
+  const bool selfTestRunning = (stateSelfTestGetStatus() == SelfTestStatus::RUNNING);
+  const bool selfTestAllowsBt = !selfTestRunning || (smpsQualified && stateSelfTestIsBtPrewarmAllowed());
+  const bool shouldPowerQcc = powerIsOn() && !blocked && btEn && !safeModeActive && selfTestAllowsBt;
   if (shouldPowerQcc != btHwOn) {
     powerHwSetBtPins(shouldPowerQcc);
     btHwOn = shouldPowerQcc;
     btDetectionReset(now);
     if (!shouldPowerQcc) gaiaDisconnect();
-    commsLog("info", shouldPowerQcc ? "gpio4_enabled_running" :
-             standby ? "gpio4_disabled_standby" :
-             blocked ? "gpio4_disabled_system_fault" : "gpio4_disabled_user_off");
+    const char* reason = shouldPowerQcc
+        ? (selfTestRunning ? (stateSelfTestIsBtStepActive() ? "gpio4_high_selftest_step5" : "gpio4_high_selftest_prewarm") : "gpio4_high_running")
+        : standby ? "gpio4_low_standby"
+        : blocked ? "gpio4_low_system_fault"
+        : !selfTestAllowsBt ? "gpio4_low_selftest_wait_smps"
+        : "gpio4_low_user_off";
+    commsLog("info", reason);
     if (shouldPowerQcc) {
       btPowerOnMs = millis();
-      qccProtectArmUntilMs = btPowerOnMs + 2500U;
+      qccProtectArmUntilMs = btPowerOnMs + 8000U;
       qccProtectLastChangeMs = btPowerOnMs;
       qccProtectOk = powerHwReadBtReady();
       qccProtectActiveLogged = false;
@@ -456,7 +462,7 @@ void powerApplyBtHardware() {
   applyBtHardware(millis());
 }
 
-void powerHardCycleBt() {
+void powerHardCycleBt(const char* reason) {
   if (!powerIsOn() || !btEn || safeModeActive || btBlockedByFault()) return;
   powerHwSetBtPins(false);
   btHwOn = false;
@@ -465,7 +471,10 @@ void powerHardCycleBt() {
   btHardCycling = true;
   btPowerOnMs = 0;
   qccProtectArmUntilMs = 0;
-  commsLog("info", "Starting QCC non-blocking hard power cycle (BT pins pulled low)...");
+  char logBuf[128];
+  snprintf(logBuf, sizeof(logBuf), "gpio4_low_hard_cycle (%s) — pulling QCC power LOW for 1s",
+           reason ? reason : "qcc_recovery");
+  commsLog("warn", logBuf);
 }
 
 void powerInit() {
@@ -564,7 +573,10 @@ void powerTick(uint32_t now) {
     return;
   }
 
-  if (btHardCycling && now - btHardCycleStartMs >= 1000) btHardCycling = false;
+  if (btHardCycling && now - btHardCycleStartMs >= 1000) {
+    btHardCycling = false;
+    commsLog("info", "gpio4_high_recovery_complete");
+  }
   applyBtHardware(now);
 
   static float lastTemp = 0.0f;
@@ -696,7 +708,7 @@ void powerTick(uint32_t now) {
   const bool qccIsHwOn = powerIsOn() && btEn && btHwOn && !btHardCycling;
   if (qccIsHwOn) {
     bool qccReady = powerHwReadBtReady();
-    if (!qccProtectActiveLogged && qccReady) {
+    if (!qccProtectActiveLogged && qccReady && (!powerIsInitializing() || stateSelfTestIsBtStepActive())) {
       qccProtectActiveLogged = true;
       qccProtectFaultLatched = false;
       commsLog("info", "qcc_power_detect_active_gpio5_high");
@@ -706,16 +718,18 @@ void powerTick(uint32_t now) {
       if (qccReady != qccProtectOk) {
         qccProtectOk = qccReady;
         qccProtectLastChangeMs = now;
-      } else if (!qccProtectOk && (now - qccProtectLastChangeMs >= 1000U)) {
-        // QCC5125 internal auto-shutdown or drop detected while GPIO 4 is HIGH -> auto-recover
+      } else if (!qccProtectOk && (now - qccProtectLastChangeMs >= 4000U)) {
+        // Only pulse GPIO 4 when NOT in self-test, NOT actively connecting/scanning,
+        // GPIO 5 has been continuously LOW >= 4s, and cooldown >= 25s has elapsed.
         if (stateSelfTestGetStatus() != SelfTestStatus::RUNNING &&
-            (lastQccRecoveryMs == 0 || (now - lastQccRecoveryMs >= 10000U))) {
+            !gaiaIsBusyConnecting() &&
+            (lastQccRecoveryMs == 0 || (now - lastQccRecoveryMs >= 25000U))) {
           lastQccRecoveryMs = now;
           qccProtectLastChangeMs = now;
           qccProtectActiveLogged = false;
-          commsLog("warn", "qcc_gpio5_low_auto_recovery_pulse");
+          commsLog("warn", "qcc_gpio5_low_debounced_4s_recovery");
           gaiaResetConnectionState();
-          powerHardCycleBt();
+          powerHardCycleBt("gpio5_low_debounced_4s");
         }
       }
     } else {

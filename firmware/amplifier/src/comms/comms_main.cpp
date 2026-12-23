@@ -10,6 +10,7 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include <cmath>
 #include <string>
 
 EspIdfUart linkSerial(UART_NUM_2);   // UART2 (RX16/TX17) - Auxiliary Hardware Port
@@ -209,11 +210,23 @@ void commsTick(uint32_t now, bool sqwTick) {
     cJSON_AddStringToObject(results, "ads1115", res.ads1115_ok ? "pass" : "fail");
     cJSON_AddStringToObject(results, "ds18b20", res.ds18b20_ok ? "pass" : "fail");
     cJSON_AddStringToObject(results, "smps", res.smps_fault_ok ? "pass" : "fail");
+    const auto smpsSample = sensorsGetVoltage(ADS_CHANNEL_SMPS);
+    if (smpsSample.status == VoltageSampleStatus::Valid) {
+        cJSON_AddNumberToObject(results, "smps_v", roundf(smpsSample.volts * 10.0f) / 10.0f);
+    }
     cJSON_AddStringToObject(results, "spk_protect", !stateSpeakerPowerOn() ? "disabled" : (res.spk_fault_ok ? "pass" : "fail"));
     cJSON_AddStringToObject(results, "bluetooth_gaia", !stateBtEnabled() ? "disabled" : (res.gaia_bt_ok ? "pass" : "fail"));
-    if (res.gaia_bt_ok && stateBtEnabled()) {
+    if (!stateBtEnabled()) {
+        cJSON_AddStringToObject(results, "bluetooth_gaia_rssi_dbm", "DISABLED");
+    } else if (res.gaia_bt_ok) {
         int8_t rssiVal = (res.gaia_rssi != 0) ? res.gaia_rssi : gaiaGetLastRssi();
-        cJSON_AddNumberToObject(results, "bluetooth_gaia_rssi_dbm", rssiVal);
+        if (rssiVal != 0) {
+            cJSON_AddNumberToObject(results, "bluetooth_gaia_rssi_dbm", rssiVal);
+        } else {
+            cJSON_AddStringToObject(results, "bluetooth_gaia_rssi_dbm", "N/A");
+        }
+    } else {
+        cJSON_AddStringToObject(results, "bluetooth_gaia_rssi_dbm", "DISCONNECTED");
     }
 
     sendTelemetry(root);

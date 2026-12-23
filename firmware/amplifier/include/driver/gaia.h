@@ -111,6 +111,7 @@ const char* getGaiaEventName(uint8_t eventId);
 void gaiaInit();
 void gaiaTick(uint32_t now);
 bool gaiaIsConnected();
+bool gaiaIsBusyConnecting();
 int8_t gaiaGetLastRssi();
 const char* gaiaGetConnStateStr();
 const char* gaiaGetCodecStr();

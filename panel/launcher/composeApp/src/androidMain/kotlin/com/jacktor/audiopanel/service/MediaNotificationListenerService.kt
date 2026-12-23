@@ -32,38 +32,6 @@ class MediaNotificationListenerService : NotificationListenerService() {
         var currentBitmap: Bitmap? = null
             private set
 
-        private var activeController: MediaController? = null
-
-        fun sendTransportControl(action: String): Boolean {
-            val ctrl = activeController ?: return false
-            return try {
-                when (action.lowercase()) {
-                    "play" -> {
-                        ctrl.transportControls.play()
-                        _mediaState.value = _mediaState.value.copy(isPlaying = true)
-                        true
-                    }
-                    "pause" -> {
-                        ctrl.transportControls.pause()
-                        _mediaState.value = _mediaState.value.copy(isPlaying = false)
-                        true
-                    }
-                    "next" -> {
-                        ctrl.transportControls.skipToNext()
-                        true
-                    }
-                    "prev" -> {
-                        ctrl.transportControls.skipToPrevious()
-                        true
-                    }
-                    else -> false
-                }
-            } catch (e: Exception) {
-                Log.w("JacktorMediaListener", "Transport control failed: ${e.message}")
-                false
-            }
-        }
-
         fun clearCoverCache(context: Context? = null) {
             currentBitmap = null
             try { context?.let { File(it.filesDir, "cover.jpg").delete() } } catch (_: Exception) {}
@@ -71,7 +39,6 @@ class MediaNotificationListenerService : NotificationListenerService() {
         }
 
         fun clearMediaState(context: Context? = null) {
-            activeController = null
             clearCoverCache(context)
             _mediaState.value = MediaTrackInfo()
         }
@@ -117,7 +84,6 @@ class MediaNotificationListenerService : NotificationListenerService() {
         if (sessionToken != null) {
             try {
                 val controller = MediaController(this, sessionToken)
-                activeController = controller
                 val pbState = controller.playbackState
                 if (pbState?.state == PlaybackState.STATE_STOPPED || pbState?.state == PlaybackState.STATE_NONE) {
                     clearMediaState(this)

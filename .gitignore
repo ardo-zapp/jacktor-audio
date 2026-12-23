@@ -21,3 +21,16 @@ __pycache__/
 /panel/*/modul/jacktor-audio-framework/config/auth.conf
 /panel/*/modul/jacktor-audio-framework/config/session_token
 /panel/realme-bengal/image/*.img
+/panel/*/build/
+/panel/*/*/build/
+
+# Firmware build & local overrides
+firmware/amplifier/.pio/
+firmware/amplifier/managed_components/
+firmware/amplifier/include/config_local.h
+
+# Editor & OS temp files
+.DS_Store
+*.swp
+*.tmp
+*.bak

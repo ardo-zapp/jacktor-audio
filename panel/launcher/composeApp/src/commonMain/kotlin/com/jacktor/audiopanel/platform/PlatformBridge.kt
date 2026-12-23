@@ -1,6 +1,9 @@
 package com.jacktor.audiopanel.platform
 
+import com.jacktor.audiopanel.model.AppShortcutInfo
 import com.jacktor.audiopanel.model.InstalledAppInfo
+import com.jacktor.audiopanel.model.PanelPermissionStatus
+import com.jacktor.audiopanel.service.MediaAction
 import com.jacktor.audiopanel.model.MediaTrackInfo
 import com.jacktor.audiopanel.model.SerialBridgeStatus
 import androidx.compose.ui.graphics.ImageBitmap
@@ -13,6 +16,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
 /**
@@ -20,6 +24,8 @@ import kotlinx.coroutines.flow.StateFlow
  */
 expect object PlatformClock {
     fun nowMs(): Long
+    fun localOffsetSeconds(): Long
+    fun localTimeHms(): String
 }
 
 /**
@@ -101,15 +107,31 @@ interface PlatformDeviceController {
     val mediaTrack: StateFlow<MediaTrackInfo>
     val coverBitmap: StateFlow<ImageBitmap?>
 
-    fun sendMediaTransport(action: String): Boolean
+    val supportsLocalMedia: Boolean get() = false
+    fun sendLocalMedia(action: MediaAction): Boolean = false
     fun getInstalledApps(): List<InstalledAppInfo>
+    fun getAppShortcuts(packageName: String): List<AppShortcutInfo> = emptyList()
+    fun launchAppShortcut(packageName: String, shortcutId: String): Boolean = false
     suspend fun loadAppIcon(packageName: String): ImageBitmap? = null
+    suspend fun loadShortcutIcon(packageName: String, shortcutId: String): ImageBitmap? = null
     fun launchApp(packageName: String): Boolean
     fun openAppInfo(packageName: String): Boolean
     fun uninstallApp(packageName: String): Boolean
     fun forceStopApp(packageName: String): Boolean
     fun resetPanelPasswordToDefault(): Boolean
     fun keepScreenOn(enabled: Boolean)
+    fun canDrawOverlays(): Boolean = false
+    fun openOverlaySettings(): Boolean = false
+    fun openSystemSettings(): Boolean = false
+    fun openHomeSettings(): Boolean = false
+    val permissionStatus: StateFlow<PanelPermissionStatus>
+    fun refreshPermissionStatus() {}
+    fun attemptAutoGrantPermissions() {}
+    fun requestNotificationPermission(): Boolean = false
+    fun openNotificationListenerSettings(): Boolean = false
+    fun openBatteryOptimizationSettings(): Boolean = false
+    fun requestShizukuPermission(): Boolean = false
+    fun openShizukuApp(): Boolean = false
     fun runShellCommand(command: String): Pair<Int, String>
 }
 

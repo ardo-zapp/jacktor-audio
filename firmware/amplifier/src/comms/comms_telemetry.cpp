@@ -37,15 +37,19 @@ static const char* encodeBase64(const uint8_t* data, size_t len) {
 
 static void writeTimeISO(cJSON *obj) {
   char buf[24];
-  if (!sensorsGetTimeISO(buf, sizeof(buf)) || strlen(buf) < 20) {
-    snprintf(buf, sizeof(buf), "1970-01-01T00:00:00Z");
+  if (!sensorsGetTimeISO(buf, sizeof(buf)) || strlen(buf) < 19) {
+    snprintf(buf, sizeof(buf), "1970-01-01T00:00:00");
   }
   cJSON_AddStringToObject(obj, "time", buf);
 }
 
+static inline double round1(float value) {
+  return static_cast<double>(std::lround(value * 10.0f)) / 10.0;
+}
+
 static void setFloatOrNull(cJSON *obj, const char *key, float value) {
   if (std::isnan(value) || std::isinf(value)) cJSON_AddNullToObject(obj, key);
-  else cJSON_AddNumberToObject(obj, key, value);
+  else cJSON_AddNumberToObject(obj, key, round1(value));
 }
 
 static void writeNvsSnapshot(cJSON *root) {
@@ -221,12 +225,12 @@ void sendRealtimeTelemetry(uint32_t now) {
     cJSON_AddStringToObject(rt, "bt_status", !powerHwReadBtReady() ? "off" : (connected ? "active" : "ready"));
   }
   cJSON_AddBoolToObject(rt, "qcc_fault", powerQccProtectFault());
-  cJSON_AddNumberToObject(rt, "v_stby", roundf(getVoltageStandby() * 10.0f) / 10.0f);
-  cJSON_AddNumberToObject(rt, "v_smps", roundf(getVoltageInstant() * 10.0f) / 10.0f);
-  setFloatOrNull(rt, "heat_c", roundf(getHeatsinkC() * 10.0f) / 10.0f);
-  setFloatOrNull(rt, "heat_ab", roundf(sensorsGetTempClassAB() * 10.0f) / 10.0f);
-  setFloatOrNull(rt, "heat_d", roundf(sensorsGetTempClassD() * 10.0f) / 10.0f);
-  setFloatOrNull(rt, "heat_smps", roundf(sensorsGetTempSmps() * 10.0f) / 10.0f);
+  cJSON_AddNumberToObject(rt, "v_stby", round1(getVoltageStandby()));
+  cJSON_AddNumberToObject(rt, "v_smps", round1(getVoltageInstant()));
+  setFloatOrNull(rt, "heat_c", getHeatsinkC());
+  setFloatOrNull(rt, "heat_ab", sensorsGetTempClassAB());
+  setFloatOrNull(rt, "heat_d", sensorsGetTempClassD());
+  setFloatOrNull(rt, "heat_smps", sensorsGetTempSmps());
 
   std::unique_lock<std::recursive_mutex> snapshot(analyzerMutex);
   const char *mode = analyzerGetMode();
@@ -364,7 +368,7 @@ void sendSlowTelemetry(uint32_t now) {
   cJSON *smps = cJSON_CreateObject();
   cJSON_AddItemToObject(data, "smps", smps);
   const auto voltage = sensorsGetVoltage(ADS_CHANNEL_SMPS);
-  setFloatOrNull(smps, "v", roundf(voltage.volts * 10.0f) / 10.0f);
+  setFloatOrNull(smps, "v", voltage.volts);
   cJSON_AddNumberToObject(smps, "sample_ms", voltage.sampledAtMs);
   const char* sampleStatus = "i2c_error";
   switch (voltage.status) {
@@ -386,22 +390,22 @@ void sendSlowTelemetry(uint32_t now) {
   cJSON_AddNumberToObject(data, "sleep_timer", powerGetSleepRemainingMinutes());
   cJSON_AddNumberToObject(smps, "recover", stateSmpsRecoveryV());
 
-  cJSON_AddNumberToObject(data, "v_stby", roundf(getVoltageStandby() * 10.0f) / 10.0f);
-  cJSON_AddNumberToObject(data, "v_vdd", roundf(getVoltageVdd() * 10.0f) / 10.0f);
-  cJSON_AddNumberToObject(data, "v_esp", roundf(getVoltageEsp32() * 10.0f) / 10.0f);
+  cJSON_AddNumberToObject(data, "v_stby", round1(getVoltageStandby()));
+  cJSON_AddNumberToObject(data, "v_vdd", round1(getVoltageVdd()));
+  cJSON_AddNumberToObject(data, "v_esp", round1(getVoltageEsp32()));
 
-  setFloatOrNull(data, "heat_c", roundf(getHeatsinkC() * 10.0f) / 10.0f);
-  setFloatOrNull(data, "heat_ab", roundf(sensorsGetTempClassAB() * 10.0f) / 10.0f);
-  setFloatOrNull(data, "heat_d", roundf(sensorsGetTempClassD() * 10.0f) / 10.0f);
-  setFloatOrNull(data, "heat_smps", roundf(sensorsGetTempSmps() * 10.0f) / 10.0f);
-  setFloatOrNull(data, "rtc_c", roundf(sensorsGetRtcTempC() * 10.0f) / 10.0f);
+  setFloatOrNull(data, "heat_c", getHeatsinkC());
+  setFloatOrNull(data, "heat_ab", sensorsGetTempClassAB());
+  setFloatOrNull(data, "heat_d", sensorsGetTempClassD());
+  setFloatOrNull(data, "heat_smps", sensorsGetTempSmps());
+  setFloatOrNull(data, "rtc_c", sensorsGetRtcTempC());
 
   cJSON *thermal = cJSON_CreateObject();
   cJSON_AddItemToObject(data, "thermal", thermal);
 
   cJSON *tab = cJSON_CreateObject();
   cJSON_AddItemToObject(thermal, "class_ab", tab);
-  setFloatOrNull(tab, "temp", roundf(sensorsGetTempClassAB() * 10.0f) / 10.0f);
+  setFloatOrNull(tab, "temp", sensorsGetTempClassAB());
   char romBuf[24];
   snprintf(romBuf, sizeof(romBuf), "%016llX", (unsigned long long)sensorsGetRomClassAB());
   cJSON_AddStringToObject(tab, "rom", romBuf);
@@ -409,19 +413,19 @@ void sendSlowTelemetry(uint32_t now) {
 
   cJSON *td = cJSON_CreateObject();
   cJSON_AddItemToObject(thermal, "class_d", td);
-  setFloatOrNull(td, "temp", roundf(sensorsGetTempClassD() * 10.0f) / 10.0f);
+  setFloatOrNull(td, "temp", sensorsGetTempClassD());
   snprintf(romBuf, sizeof(romBuf), "%016llX", (unsigned long long)sensorsGetRomClassD());
   cJSON_AddStringToObject(td, "rom", romBuf);
   cJSON_AddBoolToObject(td, "online", sensorsIsTempOnline(TEMP_ROLE_CLASS_D));
 
   cJSON *tsmps = cJSON_CreateObject();
   cJSON_AddItemToObject(thermal, "smps", tsmps);
-  setFloatOrNull(tsmps, "temp", roundf(sensorsGetTempSmps() * 10.0f) / 10.0f);
+  setFloatOrNull(tsmps, "temp", sensorsGetTempSmps());
   snprintf(romBuf, sizeof(romBuf), "%016llX", (unsigned long long)sensorsGetRomSmps());
   cJSON_AddStringToObject(tsmps, "rom", romBuf);
   cJSON_AddBoolToObject(tsmps, "online", sensorsIsTempOnline(TEMP_ROLE_SMPS));
 
-  setFloatOrNull(thermal, "max_temp", roundf(getHeatsinkC() * 10.0f) / 10.0f);
+  setFloatOrNull(thermal, "max_temp", getHeatsinkC());
 
   cJSON *sqw = cJSON_CreateObject();
   cJSON_AddItemToObject(data, "sqw", sqw);

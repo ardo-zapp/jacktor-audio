@@ -7,6 +7,7 @@ import com.jacktor.audiopanel.platform.PlatformClock
 import com.jacktor.audiopanel.platform.PlatformContext
 import com.jacktor.audiopanel.platform.PlatformLogger
 import com.jacktor.audiopanel.repository.AmplifierRepository
+import com.jacktor.audiopanel.terminal.TerminalLogFormatter
 import io.ktor.client.request.header
 import io.ktor.client.request.forms.submitForm
 import io.ktor.client.statement.bodyAsText
@@ -64,6 +65,14 @@ class TelemetryConnectionManager(
 
     private val lastRxMs = MutableStateFlow(0L)
     private var watchdog: Job? = null
+    private var needsInitialRtcSync = true
+    private var lastRtcCheckMs = 0L
+    private var lastRtcSyncAttemptMs = 0L
+
+    companion object {
+        private const val RTC_CHECK_INTERVAL_MS = 300_000L // 5 minutes
+        private const val RTC_SYNC_COOLDOWN_MS = 60_000L   // 1 minute cooldown between writes
+    }
 
     private fun invalidateTelemetry() {
         _isAmpAlive.value = false
@@ -113,7 +122,9 @@ class TelemetryConnectionManager(
                 if (base == AppConfig.DEFAULT_API_BASE_URL && ctx.socketClient.isSupported) {
                     try {
                         _statusMessage.value = "Fallback TCP :${AppConfig.DEFAULT_SERIAL_BRIDGE_PORT}..."
-                        withTimeoutOrNull(10000) { connectTcpFallback() }
+                        connectTcpFallback()
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         PlatformLogger.d(tag, "TCP fallback error: ${e.message}")
                     }
@@ -160,9 +171,10 @@ class TelemetryConnectionManager(
             _isConnected.value = true
             _connectionMode.value = ConnectionMode.API_SSE
             _statusMessage.value = "SSE Connected"
+            needsInitialRtcSync = true
             val channel = response.bodyAsChannel()
             while (currentCoroutineContext().isActive && !channel.isClosedForRead) {
-                val line = withTimeoutOrNull(6000) { channel.readLine() } ?: break
+                val line = withTimeoutOrNull(8000) { channel.readLine() } ?: break
                 handleIncomingLine(line)
             }
         }
@@ -172,6 +184,9 @@ class TelemetryConnectionManager(
         val host = ctx.storage.getString("sb_tcp_host", AppConfig.DEFAULT_SERIAL_BRIDGE_HOST)
         val port = ctx.storage.getInt("sb_tcp_port", AppConfig.DEFAULT_SERIAL_BRIDGE_PORT)
         ctx.socketClient.readTcpLines(host, port).collect { line ->
+            if (!_isConnected.value) {
+                needsInitialRtcSync = true
+            }
             _isConnected.value = true
             _connectionMode.value = ConnectionMode.SERIAL_BRIDGE_TCP
             _statusMessage.value = "TCP :$port"
@@ -183,16 +198,80 @@ class TelemetryConnectionManager(
         val trimmed = rawLine.trim()
         if (trimmed.isEmpty() || trimmed.startsWith(":")) return
         val payload = if (trimmed.startsWith("data:")) trimmed.removePrefix("data:").trim() else trimmed
-        val packet = TelemetryParser.parseLine(payload) ?: return
-        repository.processPacket(packet)
-        if (packet.rt == null && packet.hz1 == null) return
-        lastRxMs.value = PlatformClock.nowMs()
+        val sawTelemetry = repository.processRawStreamLine(payload)
+        if (!sawTelemetry) return
+        val nowMs = PlatformClock.nowMs()
+        lastRxMs.value = nowMs
         _isAmpAlive.value = true
         _isUsbPresent.value = true
+        maybeAutoSyncRtc(repository.slowData.value.time, nowMs)
+    }
+
+    private fun maybeAutoSyncRtc(espIsoTime: String?, nowMs: Long) {
+        if (!needsInitialRtcSync && (nowMs - lastRtcCheckMs) < RTC_CHECK_INTERVAL_MS) return
+        if (espIsoTime.isNullOrBlank()) return
+        lastRtcCheckMs = nowMs
+        val panelLocalEpoch = (nowMs / 1000L) + PlatformClock.localOffsetSeconds()
+        val (shouldSync, diffSec) = TerminalLogFormatter.shouldAutoSyncRtc(panelLocalEpoch, espIsoTime)
+        if (!shouldSync) {
+            needsInitialRtcSync = false
+            return
+        }
+        if (lastRtcSyncAttemptMs > 0L && (nowMs - lastRtcSyncAttemptMs) < RTC_SYNC_COOLDOWN_MS) {
+            return
+        }
+        lastRtcSyncAttemptMs = nowMs
+        needsInitialRtcSync = false
+        val msg = if (diffSec != null) {
+            "Auto-sync RTC Panel -> ESP32 (drift=${diffSec}s, epoch=$panelLocalEpoch)"
+        } else {
+            "Auto-sync RTC Panel -> ESP32 (epoch=$panelLocalEpoch)"
+        }
+        PlatformLogger.i(tag, msg)
+        repository.logRtcSyncInfo(msg)
+        sendCommand("{\"type\":\"cmd\",\"cmd\":{\"rtc_set_epoch\":$panelLocalEpoch}}")
+    }
+
+    fun syncRtcNow(): Boolean {
+        val nowMs = PlatformClock.nowMs()
+        val panelLocalEpoch = (nowMs / 1000L) + PlatformClock.localOffsetSeconds()
+        if (panelLocalEpoch < 1767225600L) {
+            return false // Panel clock invalid (< 2026-01-01)
+        }
+        lastRtcSyncAttemptMs = nowMs
+        needsInitialRtcSync = false
+        val msg = "Manual RTC sync Panel -> ESP32 (epoch=$panelLocalEpoch)"
+        PlatformLogger.i(tag, msg)
+        repository.logRtcSyncInfo(msg)
+        sendCommand("{\"type\":\"cmd\",\"cmd\":{\"rtc_set_epoch\":$panelLocalEpoch}}")
+        return true
+    }
+
+    fun setRootChannel(channel: RootChannel) {
+        if (channel.endpoint != _apiBaseUrl.value || channel.mode !in 0..3) return
+        scope.launch {
+            try {
+                submitPanelAction(channel.endpoint, "channel_mode", "mode", channel.mode.toString())
+            } catch (e: Exception) {
+                _statusMessage.value = e.message ?: "Channel update failed"
+            }
+        }
+    }
+
+    private suspend fun submitPanelAction(base: String, action: String, key: String, value: String) {
+        val token = ctx.sessionStore.getAuthToken(base) ?: error("Sign in from Settings")
+        val res = ctx.httpClient.submitForm("$base/cgi-bin/jacktor-api", parameters {
+            append("action", action)
+            append(key, value)
+        }) { header("X-Jacktor-Token", token) }
+        if (!res.status.isSuccess() || TelemetryParser.parsePanelStatus(res.bodyAsText())?.success != true) {
+            error("Command rejected by panel")
+        }
     }
 
     fun sendCommand(rawCommand: String) {
         val base = _apiBaseUrl.value
+        repository.recordTxCommand(rawCommand)
         scope.launch {
             try {
                 if (_connectionMode.value == ConnectionMode.SERIAL_BRIDGE_TCP && base == AppConfig.DEFAULT_API_BASE_URL) {
@@ -201,14 +280,7 @@ class TelemetryConnectionManager(
                     if (!ctx.socketClient.sendTcpLine(host, port, rawCommand)) error("TCP command failed")
                     return@launch
                 }
-                val token = ctx.sessionStore.getAuthToken(base) ?: error("Sign in from Settings")
-                val res = ctx.httpClient.submitForm("$base/cgi-bin/jacktor-api", parameters {
-                    append("action", "amp_cmd")
-                    append("cmd", rawCommand)
-                }) { header("X-Jacktor-Token", token) }
-                if (!res.status.isSuccess() || TelemetryParser.parsePanelStatus(res.bodyAsText())?.success != true) {
-                    error("Command rejected by panel")
-                }
+                submitPanelAction(base, "amp_cmd", "cmd", rawCommand)
             } catch (e: Exception) {
                 _statusMessage.value = e.message ?: "Command failed"
             }

@@ -3,6 +3,8 @@ package com.jacktor.audiopanel.model
 import com.jacktor.audiopanel.AppConfig
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonPrimitive
 
 @Serializable
 data class TelemetryPacket(
@@ -20,6 +22,12 @@ data class TelemetryPacket(
     val lvl: String? = null,
     val ok: Boolean? = null,
     val changed: String? = null,
+    val value: JsonElement? = null,
+    val error: String? = null,
+    val reason: String? = null,
+    @SerialName("offset_sec") val offsetSec: Int? = null,
+    val time: String? = null,
+    val evt: String? = null,
     val results: SetupReportResults? = null,
     val count: Int? = null,
     val devices: List<TempScannedSensor>? = null,
@@ -61,17 +69,30 @@ data class SetupReportResults(
     val ads1115: String? = null,
     val ds18b20: String? = null,
     val smps: String? = null,
+    @SerialName("smps_v") val smpsV: Float? = null,
     @SerialName("spk_protect") val spkProtect: String? = null,
     @SerialName("bluetooth_gaia") val bluetoothGaia: String? = null,
-    @SerialName("bluetooth_gaia_rssi_dbm") val bluetoothGaiaRssiDbm: Int? = null
+    @SerialName("bluetooth_gaia_rssi_dbm") val bluetoothGaiaRssiDbm: JsonPrimitive? = null
 )
+
+enum class TerminalLogColor {
+    RED,
+    YELLOW,
+    CYAN,
+    GREEN,
+    MAGENTA,
+    WHITE
+}
 
 data class SetupLogLine(
     val id: Long,
     val timestamp: String,
     val step: Int?,
     val message: String,
-    val status: String
+    val status: String,
+    val rawText: String = message,
+    val repeatCount: Int = 1,
+    val color: TerminalLogColor = TerminalLogColor.WHITE
 )
 
 data class SetupTerminalState(
@@ -80,6 +101,9 @@ data class SetupTerminalState(
     val totalSteps: Int = 5,
     val overallStatus: String = "IDLE",
     val smpsV: Float? = null,
+    val btRssiDbm: Int? = null,
+    val btRssiLabel: String? = null,
+    val reportReceived: Boolean = false,
     val logs: List<SetupLogLine> = emptyList()
 )
 
@@ -151,6 +175,12 @@ data class InstalledAppInfo(
     val isSystemApp: Boolean = false
 )
 
+data class AppShortcutInfo(
+    val id: String,
+    val packageName: String,
+    val label: String
+)
+
 enum class ConnectionMode(val label: String) {
     API_SSE("API SSE"),
     SERIAL_BRIDGE_TCP("TCP :7777"),
@@ -165,11 +195,19 @@ data class KernelInfo(
 )
 
 @Serializable
+data class PanelTweaksStatus(
+    @SerialName("stay_on_mode") val stayOnMode: String? = null,
+    val stayon: Int? = null
+)
+
+@Serializable
 data class PanelStatusResponse(
+    @SerialName("channel_mode") val channelMode: Int? = null,
     val success: Boolean = false,
     @SerialName("serial_bridge") val serialBridge: SerialBridgeStatus? = null,
     val dac: AudioDacStatus? = null,
     @SerialName("flash_progress") val flashProgress: FlashProgressState? = null,
+    val tweaks: PanelTweaksStatus? = null,
     val ip: String? = null,
     val kernel: KernelInfo? = null,
     @SerialName("device_model") val deviceModel: String? = null,
@@ -350,10 +388,10 @@ data class NvsSettings(
     @SerialName("sleep_timer") val sleepTimer: Int = 0,
     @SerialName("buzz_en") val buzzEnabled: Boolean = true,
     @SerialName("buzz_vol") val buzzVolume: Int = 80,
-    @SerialName("bass_boost") val bassBoost: Boolean = false,
-    @SerialName("audio_3d") val audio3d: Boolean = false,
-    @SerialName("eq_preset") val eqPreset: Int = 0,
-    @SerialName("ch_mode") val chMode: Int = 0,
+    @SerialName("bass_boost") val bassBoost: Boolean? = null,
+    @SerialName("audio_3d") val audio3d: Boolean? = null,
+    @SerialName("eq_preset") val eqPreset: Int? = null,
+    @SerialName("ch_mode") val chMode: Int? = null,
     @SerialName("temp_ab_rom") val tempAbRom: String = "0000000000000000",
     @SerialName("temp_d_rom") val tempDRom: String = "0000000000000000",
     @SerialName("temp_smps_rom") val tempSmpsRom: String = "0000000000000000"

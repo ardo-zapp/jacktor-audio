@@ -4,6 +4,24 @@ All notable changes to the Jacktor Audio Smart Amplifier Ecosystem project are d
 
 ---
 
+## [1.4.1] - 2026-12-20
+
+### Added & Enhanced
+- **Silent System Overlay for Terminals (`PanelOverlayService.kt`)**: Renders Amplifier Boot Terminal and ESP32 Flash Terminal over any app via `TYPE_APPLICATION_OVERLAY` using a shared `PanelSharedRuntime` holder, running silently without a status bar notification.
+- **4-Tier Permission Elevation (`PanelPermissionManager.kt`)**: Automatically resolves permissions in order: APatch/KernelSU/Magisk module (`service.sh` + `tools/sync_module.py`) → direct root (`su`) → Shizuku (`dev.rikka.shizuku:api:13.1.5`) → guided manual checklist (`PermissionGuideDialog.kt`) shown only on non-rooted devices missing grants.
+- **Panel-Focused `SettingsScreen.kt`**: Removed Webroot-handled hardware NVS controls and `CALIBRATE ADC`; consolidated API & Connection, Panel Behavior & Overlay (language, overlay toggle, 24/7 standby screen-on, permission tier/guide), and Panel/Amplifier actions (`RUN SELF-TEST`, `REBOOT MCU`, `SYNC RTC NOW`, `RESTART BRIDGE`, Android/Home Settings).
+- **Adaptive Shortcut Icon Contrast**: `AndroidPlatform.loadShortcutIcon()` detects transparent shortcut icons and composites a contrasting circular background (light `#E5E7EB` for dark icons, dark slate `#252D3A` for light icons) filling the badge cleanly.
+- **ESP32 Post-Write Flash Verification (`esputil.c`)**: Added `verifybin()` sampling start/middle/end 64-byte blocks via `READ_FLASH_SLOW` (op 14) with 3 retries after writing each image.
+
+### Fixes & Stability
+- **USB Serial RX Reliability (`usb-serial.kpm`)**: Increased `RX_BUF_SIZE` from 512B to 2048B, tightened bulk-IN timeout from 50ms to 10ms, and delivered partial `-ETIMEDOUT` (`-110`) reads instead of discarding valid bytes.
+- **Flasher Anti-Stuck & SLIP Fixes (`esputil.c` / `jacktor-api.c`)**: Added hard monotonic deadlines, RFC 1055 `slip_recv()` phase-flip fix, `drain_serial()`, `VMIN=1`, `EINTR`/`EAGAIN`/`0`-byte read retry, 1.5ms TX chunk pacing per 256B, retry loops on `SET_BAUD`/`SPI_ATTACH`/`SPI_SET_PARAMS`/`FLASH_BEGIN`/`FLASH_DATA`, and a 25s stall watchdog / 120s total timeout in `jacktor-api.c` (with stale lock >180s cleanup).
+- **Strict Verified-ON Power Button**: `AmplifierRepository` clears power state on `markStale()` / `NO AMP -> AMP` and during self-test/fail so the POWER button stays red until live MCU telemetry verifies the amplifier is ON and not initializing.
+- **`FirmwareFlashDialog.kt` Auto-Close Countdown**: Fixed programmatic auto-scrolling during active flashing from cancelling the 8s post-flash countdown; auto-close now cancels only on real user drag/scroll or tap/long-press while `done`.
+- **ESP32 Telemetry & BT Stability**: Lowered `TELEM_HZ_REALTIME` to 12 Hz with `round1()` formatting to prevent CP2102 FIFO overrun, raised low-noise BT TX power one safe step to `-9..-6 dBm`, added Step 4 late pre-warm and honest Step 5 RSSI reporting, and added one-way Panel → ESP32 RTC auto-sync.
+
+---
+
 ## [1.4.0] - 2026-12-20
 
 ### Added & Architecture Enhancements

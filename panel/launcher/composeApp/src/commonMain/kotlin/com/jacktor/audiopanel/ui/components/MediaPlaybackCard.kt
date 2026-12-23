@@ -20,7 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.SpeakerGroup
 import androidx.compose.material.icons.filled.SurroundSound
-import androidx.compose.material.icons.filled.BluetoothSearching
+import androidx.compose.material.icons.filled.Equalizer
 import androidx.compose.material.icons.automirrored.filled.VolumeDown
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Bluetooth
@@ -35,6 +35,17 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.semantics.Role
+import com.jacktor.audiopanel.service.MediaAction
+import com.jacktor.audiopanel.service.MediaBackend
+import com.jacktor.audiopanel.service.MediaControls
+import com.jacktor.audiopanel.utils.AppLanguage
+import com.jacktor.audiopanel.utils.LanguageController
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -61,25 +72,30 @@ fun MediaPlaybackCard(
     trackInfo: MediaTrackInfo,
     coverBitmap: ImageBitmap?,
     btTelemetry: BluetoothTelemetry?,
-    realtimeBtStatus: String?,
-    nvsReady: Boolean,
-    bassBoost: Boolean,
-    sound3d: Boolean,
-    channelMode: Int = 0,
-    isPowerOn: Boolean,
-    onMediaTransport: (String) -> Unit,
-    onCommand: (String, Any?) -> Unit,
+    controls: MediaControls,
+    onAction: (MediaAction, Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val isBtConnected = (btTelemetry?.sppConnected == true) ||
-        (realtimeBtStatus?.equals("connected", ignoreCase = true) == true) ||
-        (btTelemetry?.status?.equals("connected", ignoreCase = true) == true)
-    val isBtPairing = btTelemetry?.sppState?.contains("pair", ignoreCase = true) == true
-    val hasActiveTrack = trackInfo.title.isNotBlank()
+    val caps = controls.capabilities
+    val link = controls.link
+    val isBtConnected = link.isBtAudioConnected
+    val hasActiveTrack = !isBtConnected && trackInfo.title.isNotBlank()
+    val transportEnabled = caps.transport != MediaBackend.DISABLED
+    val volumeEnabled = caps.volume != MediaBackend.DISABLED
+    // AVRCP exposes separate play and pause commands, but no periodic playback flag.
+    var requestedPlay by remember(link.streaming, isBtConnected, link.isBtModuleReady) {
+        mutableStateOf(link.streaming ?: false)
+    }
+    val isPlaying = if (isBtConnected) requestedPlay else trackInfo.isPlaying
+    fun send(action: MediaAction) {
+        if (caps.target(action) == MediaBackend.DISABLED) return
+        onAction(action, isPlaying)
+        if (action == MediaAction.PLAY_PAUSE && isBtConnected) requestedPlay = !isPlaying
+    }
 
     val displayTitle = when {
         hasActiveTrack -> trackInfo.title
-        isBtConnected -> "Bluetooth Audio Stream"
+        isBtConnected -> "Bluetooth Audio"
         else -> PanelStrings.noTrackTitle()
     }
 
@@ -90,8 +106,8 @@ fun MediaPlaybackCard(
             } else "Unknown Artist"
         }
         isBtConnected -> {
-            val codec = btTelemetry?.codec?.takeIf { it.isNotBlank() && it != "--" } ?: "LDAC / aptX"
-            "Qualcomm QCC5125 ($codec)"
+            val codec = btTelemetry?.codec?.takeIf { it.isNotBlank() && it != "--" }
+            if (codec == null) "Qualcomm QCC5125" else "Qualcomm QCC5125 ($codec)"
         }
         else -> PanelStrings.noTrackArtist()
     }
@@ -115,16 +131,16 @@ fun MediaPlaybackCard(
             }
 
             val btBadgeText = when {
-                isBtConnected -> "BT ON (${btTelemetry?.codec?.takeIf { it.isNotBlank() && it != "--" } ?: "QCC5125"})"
-                isBtPairing -> "PAIRING..."
-                isPowerOn -> "BT STANDBY"
+                isBtConnected && link.isBtModuleReady -> "BT ON"
+                isBtConnected -> "NO SPP"
+                link.isBtModuleReady -> "BT READY"
+                link.powered -> "BT WAIT"
                 else -> "BT OFF"
             }
             val btBadgeColor = when {
-                isBtConnected -> IndustrialTertiary
-                isBtPairing -> Color(0xFFF59E0B)
-                isPowerOn -> Color(0xFF8090A0)
-                else -> Color(0xFF556070)
+                isBtConnected && link.isBtModuleReady -> IndustrialTertiary
+                isBtConnected -> IndustrialSecondary
+                else -> Color(0xFF90A4AE)
             }
             Box(
                 modifier = Modifier
@@ -188,7 +204,7 @@ fun MediaPlaybackCard(
                 val playbackBadgeText = when {
                     hasActiveTrack && trackInfo.isPlaying -> "PLAYING"
                     hasActiveTrack -> "PAUSED"
-                    isBtConnected -> "BT STREAM"
+                    isBtConnected -> if (link.streaming == true) "STREAMING" else "BT INPUT"
                     else -> "IDLE"
                 }
                 val playbackBadgeColor = when {
@@ -201,7 +217,7 @@ fun MediaPlaybackCard(
                     Box(modifier = Modifier.background(Color(0xFF1F2937), RoundedCornerShape(3.dp)).padding(horizontal = 5.dp, vertical = 2.dp)) {
                         Text(playbackBadgeText, color = playbackBadgeColor, fontFamily = JetBrainsMono, fontWeight = FontWeight.Bold, fontSize = 10.sp)
                     }
-                    if (btTelemetry != null && btTelemetry.rssi != 0) {
+                    if (isBtConnected && btTelemetry != null && btTelemetry.rssi != 0) {
                         Box(modifier = Modifier.background(Color(0xFF1F2937), RoundedCornerShape(3.dp)).padding(horizontal = 5.dp, vertical = 2.dp)) {
                             Text("RSSI: ${btTelemetry.rssi} dBm", color = IndustrialPrimary, fontFamily = JetBrainsMono, fontWeight = FontWeight.Bold, fontSize = 10.sp)
                         }
@@ -219,34 +235,36 @@ fun MediaPlaybackCard(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                IconButton(onClick = { onMediaTransport("prev"); onCommand("prev", null) }, modifier = Modifier.size(34.dp)) {
+            Row(
+                modifier = Modifier.alpha(if (transportEnabled) 1f else 0.38f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                IconButton(enabled = transportEnabled, onClick = { send(MediaAction.PREVIOUS) }, modifier = Modifier.size(34.dp)) {
                     Icon(Icons.Default.SkipPrevious, contentDescription = "Previous", tint = IndustrialPrimary)
                 }
-                val isPlaying = trackInfo.isPlaying
+                val playColor = if (isPlaying) IndustrialSecondary else IndustrialTertiary
                 Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .background(if (isPlaying) IndustrialSecondary.copy(alpha = 0.2f) else IndustrialTertiary.copy(alpha = 0.2f), CircleShape)
-                        .border(1.dp, if (isPlaying) IndustrialSecondary else IndustrialTertiary, CircleShape)
-                        .clickable {
-                            val action = if (isPlaying) "pause" else "play"
-                            onMediaTransport(action)
-                            onCommand(action, null)
-                        },
+                    modifier = Modifier.size(36.dp)
+                        .clip(CircleShape)
+                        .background(playColor.copy(alpha = 0.2f))
+                        .border(1.dp, playColor, CircleShape)
+                        .clickable(enabled = transportEnabled, role = Role.Button) { send(MediaAction.PLAY_PAUSE) },
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, contentDescription = "Play/Pause", tint = if (isPlaying) IndustrialSecondary else IndustrialTertiary)
+                    Icon(if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, contentDescription = "Play/Pause", tint = playColor)
                 }
-                IconButton(onClick = { onMediaTransport("next"); onCommand("next", null) }, modifier = Modifier.size(34.dp)) {
+                IconButton(enabled = transportEnabled, onClick = { send(MediaAction.NEXT) }, modifier = Modifier.size(34.dp)) {
                     Icon(Icons.Default.SkipNext, contentDescription = "Next", tint = IndustrialPrimary)
                 }
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { onCommand("voldown", null) }, modifier = Modifier.size(34.dp)) {
+            val localLabel = if (LanguageController.currentLanguage.value == AppLanguage.INDONESIAN) "LOKAL" else "LOCAL"
+            Text(if (isBtConnected) "BT" else localLabel, color = IndustrialPrimary, fontFamily = JetBrainsMono, fontSize = 11.sp)
+            Row(Modifier.alpha(if (volumeEnabled) 1f else 0.38f), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(enabled = volumeEnabled, onClick = { send(MediaAction.VOLUME_DOWN) }, modifier = Modifier.size(34.dp)) {
                     Icon(Icons.AutoMirrored.Filled.VolumeDown, contentDescription = "Vol Down", tint = IndustrialPrimary)
                 }
-                IconButton(onClick = { onCommand("volup", null) }, modifier = Modifier.size(34.dp)) {
+                IconButton(enabled = volumeEnabled, onClick = { send(MediaAction.VOLUME_UP) }, modifier = Modifier.size(34.dp)) {
                     Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = "Vol Up", tint = IndustrialPrimary)
                 }
             }
@@ -254,19 +272,22 @@ fun MediaPlaybackCard(
 
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             PanelButton(
-                if (nvsReady) PanelStrings.channelButtonText(channelMode) else "CH: --",
-                Icons.Default.SpeakerGroup, modifier = Modifier.weight(1f), enabled = nvsReady
-            ) { onCommand("setchannel", (channelMode + 1) % 4) }
-            PanelButton("PAIR BT", Icons.Default.BluetoothSearching, modifier = Modifier.weight(1f)) {
-                onCommand("enterpairing", null)
-            }
+                controls.channel?.let { PanelStrings.channelButtonText(it) } ?: "CH: --",
+                Icons.Default.SpeakerGroup, modifier = Modifier.weight(1f), enabled = caps.channelMode != MediaBackend.DISABLED
+            ) { send(MediaAction.CHANNEL) }
+            val preset = controls.preset
+            PanelButton(
+                when (preset) { null -> "EQ: --"; 0 -> "EQ: FLAT"; else -> "EQ: $preset" },
+                Icons.Default.Equalizer, active = preset != null && preset > 0,
+                modifier = Modifier.weight(1f), enabled = caps.eqPreset != MediaBackend.DISABLED
+            ) { send(MediaAction.EQ_PRESET) }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            PanelButton("BASS BOOST", Icons.Default.GraphicEq, nvsReady && bassBoost, Modifier.weight(1f), enabled = nvsReady) {
-                onCommand("setbass", if (bassBoost) 0 else 1)
+            PanelButton("BASS BOOST", Icons.Default.GraphicEq, controls.nvs?.bassBoost == true, Modifier.weight(1f), enabled = caps.bassBoost != MediaBackend.DISABLED) {
+                send(MediaAction.BASS)
             }
-            PanelButton("3D AUDIO", Icons.Default.SurroundSound, nvsReady && sound3d, Modifier.weight(1f), enabled = nvsReady) {
-                onCommand("set3d", if (sound3d) 0 else 1)
+            PanelButton("3D AUDIO", Icons.Default.SurroundSound, controls.nvs?.audio3d == true, Modifier.weight(1f), enabled = caps.audio3d != MediaBackend.DISABLED) {
+                send(MediaAction.AUDIO_3D)
             }
         }
     }

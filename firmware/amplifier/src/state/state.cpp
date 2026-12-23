@@ -709,6 +709,11 @@ void stateSelfTestStart() {
 SelfTestStatus stateSelfTestGetStatus() { return stStatus; }
 uint8_t stateSelfTestGetCurrentStep() { return stCurrentStep; }
 bool stateSelfTestIsBtStepActive() { return (stStatus == SelfTestStatus::RUNNING) && stBtStepActive; }
+bool stateSelfTestIsBtPrewarmAllowed() {
+    if (stStatus != SelfTestStatus::RUNNING) return false;
+    if (stBtStepActive) return true;
+    return st_s6_logged && powerHwSpeakerOn() && (millis() - powerHwSpeakerOnSince() >= 5000U);
+}
 bool stateSelfTestIsBtConnectAllowed() { return (stStatus == SelfTestStatus::RUNNING) ? stBtConnectAllowed : true; }
 void stateSelfTestAcknowledge() { stStatus = SelfTestStatus::IDLE; stBtStepActive = false; stBtConnectAllowed = false; }
 uint16_t stateSelfTestGetFanDutyOverride() { return stFanDuty; }
@@ -864,7 +869,7 @@ void stateTick() {
                 stRes.smps_fault_ok = true;
                 st_s4_logged = true;
                 st_s5_logged = true;
-                stStep5StartMs = millis();
+                stStep5StartMs = 0;
                 sendSelfTestProgress(3, message, "PASS", sample.volts);
             } else if (chargeMs >= SMPS_CHARGE_TIMEOUT_MS) {
                 const SmpsFaultCause cause = !valid ? SmpsFaultCause::Sensor :
@@ -988,7 +993,14 @@ void stateTick() {
                 stateSelfTestFail(5, "QCC power detect LOW", "e-04", true);
                 return;
             }
+            static uint32_t s_btConnectedAtMs = 0;
             if (powerHwReadBtReady() && gaiaIsConnected() && step6Elapsed >= 1500) {
+                if (s_btConnectedAtMs == 0) s_btConnectedAtMs = millis();
+                // Wait up to 600 ms for the initial GAIA RSSI response before emitting setup_report.
+                if (gaiaGetLastRssi() == 0 && (millis() - s_btConnectedAtMs < 600U)) {
+                    return;
+                }
+                s_btConnectedAtMs = 0;
                 stRes.gaia_bt_ok = true;
                 stRes.gaia_rssi = gaiaGetLastRssi();
                 sendSelfTestProgress(5, "Checking Bluetooth GAIA Connection... [ PASS ]", "PASS");
@@ -999,6 +1011,8 @@ void stateTick() {
                 tm1637ShowText("pass", 2000);
                 powerCompleteSelfTest();
                 return;
+            } else {
+                s_btConnectedAtMs = 0;
             }
 
             if (s_st6Phase == St6Phase::WAIT_QCC_READY) {
@@ -1008,7 +1022,7 @@ void stateTick() {
                     sendSelfTestProgress(5, "Waiting for QCC5125 Bluetooth stack to initialize...", "RUNNING");
                     s_st6Phase = St6Phase::WAIT_BT_BOOT;
                     s_st6PhaseStartMs = millis();
-                } else if (millis() - s_st6PhaseStartMs >= 3500) {
+                } else if (millis() - s_st6PhaseStartMs >= 6500) {
                     stRes.gaia_bt_ok = false;
                     stBtConnectAllowed = false;
                     stBtStepActive = false;
@@ -1018,7 +1032,10 @@ void stateTick() {
             }
             else if (s_st6Phase == St6Phase::WAIT_BT_BOOT) {
                 stBtConnectAllowed = false;
-                if (millis() - s_st6PhaseStartMs >= 2400) {
+                const uint32_t qccOnMs = powerGetBtPowerOnMs();
+                const bool prewarmed = (qccOnMs > 0) && (millis() - qccOnMs >= 4000U);
+                const uint32_t bootWaitMs = prewarmed ? 400U : 2400U;
+                if (millis() - s_st6PhaseStartMs >= bootWaitMs) {
                     sendSelfTestProgress(5, "Connecting Bluetooth GAIA Module via SPP...", "RUNNING");
                     gaiaResetConnectionState();
                     s_st6Phase = St6Phase::CONNECTING;
@@ -1047,7 +1064,7 @@ void stateTick() {
                     }
                     sendSelfTestProgress(5, "Initial connection attempts failed. Power-cycling QCC module...", "WARN");
                     gaiaResetConnectionState();
-                    powerHardCycleBt();
+                    powerHardCycleBt("selftest_step5_retry");
                     s_st6Phase = St6Phase::POWER_CYCLE_WAIT;
                     s_st6PhaseStartMs = millis();
                     stBtConnectAllowed = false;
@@ -1068,7 +1085,7 @@ void stateTick() {
                     sendSelfTestProgress(5, "Waiting for QCC5125 Bluetooth stack to initialize...", "RUNNING");
                     s_st6Phase = St6Phase::POST_CYCLE_WAIT_BOOT;
                     s_st6PhaseStartMs = millis();
-                } else if (millis() - s_st6PhaseStartMs >= 5000) {
+                } else if (millis() - s_st6PhaseStartMs >= 6500) {
                     sendSelfTestProgress(5, "QCC5125 Power Detect Pin (GPIO 5) failed to activate after power cycle", "FAIL");
                     stRes.gaia_bt_ok = false;
                     stBtConnectAllowed = false;

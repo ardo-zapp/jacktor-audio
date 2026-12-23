@@ -41,7 +41,7 @@ typedef unsigned long u64;
 
 /* Ukuran antrean & buffer transfer data universal (usb-serial) */
 #define MAX_USB_SERIAL_PORTS 8
-#define RX_BUF_SIZE          512
+#define RX_BUF_SIZE          2048
 #define TX_BUF_SIZE          4096
 #define TX_RING_SIZE         16384
 #define TX_RING_MASK         (TX_RING_SIZE - 1)

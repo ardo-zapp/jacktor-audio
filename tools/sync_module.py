@@ -405,6 +405,7 @@ def grant_runtime_permissions(session: SshSession) -> bool:
         "android.permission.MANAGE_EXTERNAL_STORAGE",
         "android.permission.SYSTEM_ALERT_WINDOW",
         "android.permission.REQUEST_INSTALL_PACKAGES",
+        "android.permission.POST_NOTIFICATIONS",
     ]
 
     granted = 0
@@ -421,9 +422,21 @@ def grant_runtime_permissions(session: SshSession) -> bool:
         "android:write_secure_settings": "allow",
         "android:manage_external_storage": "allow",
         "android:request_install_packages": "allow",
+        "android:run_in_background": "allow",
+        "android:run_any_in_background": "allow",
     }
     for op, mode in special_appops.items():
         session.run_cmd(f"appops set {APP_PACKAGE_NAME} {op} {mode} 2>/dev/null", check=False)
+
+    # Whitelist battery optimization & enable media notification listener
+    session.run_cmd(f"dumpsys deviceidle whitelist +{APP_PACKAGE_NAME} 2>/dev/null", check=False)
+    listener = f"{APP_PACKAGE_NAME}/{APP_PACKAGE_NAME}.service.MediaNotificationListenerService"
+    session.run_cmd(
+        f'CURR="$(settings get secure enabled_notification_listeners 2>/dev/null)"; '
+        f'case "$CURR" in *"{listener}"*) ;; ""|"null") settings put secure enabled_notification_listeners "{listener}" ;; '
+        f'*) settings put secure enabled_notification_listeners "${{CURR}}:{listener}" ;; esac',
+        check=False,
+    )
 
     # Also grant via permission controller for Android 10+
     session.run_cmd(f"cmd permission grant {APP_PACKAGE_NAME} android.permission.MANAGE_EXTERNAL_STORAGE 2>/dev/null", check=False)
@@ -675,7 +688,7 @@ def sync_module_to_android(panel_ip: str = None, interactive: bool = True, force
             f"  done; "
             f"  killall -9 jacktor-api 2>/dev/null || true; "
             f"  sleep 0.3; "
-            f"  {REMOTE_MODDIR}/system/bin/busybox httpd -p {DEFAULT_HTTP_PORT} -h {REMOTE_MODDIR}/webroot -c {REMOTE_MODDIR}/config/httpd.conf >/dev/null 2>&1; "
+            f"  setsid {REMOTE_MODDIR}/system/bin/busybox httpd -p {DEFAULT_HTTP_PORT} -h {REMOTE_MODDIR}/webroot -c {REMOTE_MODDIR}/config/httpd.conf </dev/null >/dev/null 2>&1 & "
             f"fi"
         )
         session.run_cmd(ensure_httpd_cmd, check=False)

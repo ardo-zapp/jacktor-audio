@@ -82,8 +82,9 @@ enum GaiaConnState {
 static GaiaConnState s_connState = GAIA_CONN_IDLE;
 static uint32_t s_sppHandle = 0;
 // Bluedroid does not tag discovery/open callbacks. Keep one outstanding
-// request of each kind until its completion consumes the original ticket.
-static uint32_t generation = 1, opening, discovering, connectedGeneration;
+// request of each kind until its completion consumes or times out the ticket.
+static uint32_t generation = 1, s_openingGen = 0, s_discoveringGen = 0, connectedGeneration = 0;
+static bool s_useAuthSecurity = false;
 
 static bool s_isConnected = false;
 static uint32_t s_scanStartMs = 0;
@@ -215,6 +216,8 @@ constexpr uint8_t kMaxPowerCycles = 3;
 
 static void handleConnectionFailure() {
     ++generation;
+    s_openingGen = 0;
+    s_discoveringGen = 0;
     uint32_t now = gaiaMillis();
     s_isConnected = false;
     s_sppHandle = 0;
@@ -222,9 +225,12 @@ static void handleConnectionFailure() {
     s_triedDirectFallback = false;
     s_connFailures++;
     s_lastScanStartMs = now;
+    if (QCC_BT_SPP_PIN[0] != '\0') {
+        s_useAuthSecurity = !s_useAuthSecurity;
+    }
 
-    char errBuf[80];
-    snprintf(errBuf, sizeof(errBuf), "GAIA SPP connection failed. (Attempt %d/%d, Cycle %d/%d)", 
+    char errBuf[96];
+    snprintf(errBuf, sizeof(errBuf), "GAIA SPP connection failed. (Attempt %d/%d, Cycle %d/%d)",
              s_connFailures, kMaxAttemptsPerCycle, s_powerCyclesCount + 1, kMaxPowerCycles);
     commsLog("warn", errBuf);
 
@@ -235,17 +241,24 @@ static void handleConnectionFailure() {
 
     if (s_connFailures >= kMaxAttemptsPerCycle) {
         s_connFailures = 0;
-        if (s_powerCyclesCount < kMaxPowerCycles) {
-            s_powerCyclesCount++;
-            char cycleBuf[128];
-            snprintf(cycleBuf, sizeof(cycleBuf), 
-                     "GAIA SPP connection failed %d times. Hard power cycling QCC module (Cycle %d/%d)...", 
-                     kMaxAttemptsPerCycle, s_powerCyclesCount, kMaxPowerCycles);
-            commsLog("warn", cycleBuf);
-            s_connState = GAIA_CONN_IDLE;
-            powerHardCycleBt();
+        if (!powerHwReadBtReady()) {
+            if (s_powerCyclesCount < kMaxPowerCycles) {
+                s_powerCyclesCount++;
+                char cycleBuf[128];
+                snprintf(cycleBuf, sizeof(cycleBuf),
+                         "QCC GPIO5 LOW and SPP failed %d times. Power cycling QCC module (Cycle %d/%d)...",
+                         kMaxAttemptsPerCycle, s_powerCyclesCount, kMaxPowerCycles);
+                commsLog("warn", cycleBuf);
+                s_connState = GAIA_CONN_IDLE;
+                powerHardCycleBt("spp_fail_gpio5_low");
+            } else {
+                commsLog("warn", "QCC still unavailable after 3 power cycles. Cooling down 25s before retrying...");
+                s_powerCyclesCount = 0;
+                s_connState = GAIA_CONN_IDLE;
+                s_auxRetryCooldownUntil = now + 25000;
+            }
         } else {
-            commsLog("warn", "GAIA SPP connection not established after 3 QCC power cycles. Cooling down 25s before retrying scan...");
+            commsLog("warn", "GAIA SPP not established after 6 attempts while GPIO5 HIGH. Keeping GPIO4 HIGH; cooling down 25s...");
             s_powerCyclesCount = 0;
             s_connState = GAIA_CONN_IDLE;
             s_auxRetryCooldownUntil = now + 25000;
@@ -350,6 +363,19 @@ static void espGapCb(esp_bt_gap_cb_event_t event, esp_bt_gap_cb_param_t *param) 
         }
         case ESP_BT_GAP_CFM_REQ_EVT:
             esp_bt_gap_ssp_confirm_reply(param->cfm_req.bda, true);
+            break;
+        case ESP_BT_GAP_AUTH_CMPL_EVT:
+            if (param->auth_cmpl.stat == ESP_BT_STATUS_SUCCESS) {
+                char authBuf[96];
+                snprintf(authBuf, sizeof(authBuf), "BT GAP authentication succeeded (%.56s)",
+                         param->auth_cmpl.device_name);
+                commsLog("info", authBuf);
+            } else {
+                char authBuf[96];
+                snprintf(authBuf, sizeof(authBuf), "BT GAP authentication failed (status=0x%02X)",
+                         param->auth_cmpl.stat);
+                commsLog("warn", authBuf);
+            }
             break;
         default:
             break;
@@ -1014,8 +1040,8 @@ static void espSppCb(esp_spp_cb_event_t event, esp_spp_cb_param_t *param) {
             esp_bt_gap_set_scan_mode(ESP_BT_CONNECTABLE, ESP_BT_NON_DISCOVERABLE);
             break;
         case ESP_SPP_DISCOVERY_COMP_EVT:
-            if (discovering != generation || !powerHwReadBtReady()) { discovering = 0; break; }
-            discovering = 0;
+            if (s_discoveringGen != generation || !powerHwReadBtReady()) { s_discoveringGen = 0; break; }
+            s_discoveringGen = 0;
             if (s_connState == GAIA_CONN_SDP_DISCOVERY) {
                 if (param->disc_comp.status == ESP_SPP_SUCCESS) {
                     uint8_t scn = (param->disc_comp.scn_num > 0 && param->disc_comp.scn[0] > 0)
@@ -1048,12 +1074,12 @@ static void espSppCb(esp_spp_cb_event_t event, esp_spp_cb_param_t *param) {
             }
             break;
         case ESP_SPP_OPEN_EVT:
-            if (opening != generation || s_connState != GAIA_CONN_CONNECTING || !powerHwReadBtReady()) {
-                opening = 0;
+            if (s_openingGen != generation || s_connState != GAIA_CONN_CONNECTING || !powerHwReadBtReady()) {
+                s_openingGen = 0;
                 if (param->open.status == ESP_SPP_SUCCESS) esp_spp_disconnect(param->open.handle);
                 break;
             }
-            opening = 0;
+            s_openingGen = 0;
             connectedGeneration = generation;
             if (param->open.status == ESP_SPP_SUCCESS) {
                 s_sppHandle = param->open.handle;
@@ -1226,6 +1252,15 @@ bool gaiaIsConnected() {
     return powerHwReadBtReady() && s_isConnected && s_sppHandle != 0;
 }
 
+bool gaiaIsBusyConnecting() {
+    StatusGuard guard(gaiaMutex);
+    return s_connState == GAIA_CONN_SCANNING ||
+           s_connState == GAIA_CONN_WAIT_SDP ||
+           s_connState == GAIA_CONN_SDP_DISCOVERY ||
+           s_connState == GAIA_CONN_WAIT_CONNECT ||
+           s_connState == GAIA_CONN_CONNECTING;
+}
+
 int8_t gaiaGetLastRssi() {
     StatusGuard guard(gaiaMutex);
     return s_lastRssi;
@@ -1296,7 +1331,7 @@ const char* gaiaGetTxPowerStr() {
     }
 
     if (s_isConnected) {
-        return s_lowPowerModeActive ? "Low-Noise (-12..-9 dBm)" : "+3..+9 dBm";
+        return s_lowPowerModeActive ? "Low-Noise (-9..-6 dBm)" : "+3..+9 dBm";
     } else if (s_connState == GAIA_CONN_SCANNING || s_connState == GAIA_CONN_CONNECTING) {
         return "Scanning (+3..+9 dBm)";
     }
@@ -1317,6 +1352,8 @@ static bool s_initLogged = false;
 void gaiaDisconnect() {
     StatusGuard guard(gaiaMutex);
     ++generation;
+    s_openingGen = 0;
+    s_discoveringGen = 0;
     if (s_connState == GAIA_CONN_SCANNING) {
         esp_bt_gap_cancel_discovery();
     }
@@ -1344,6 +1381,8 @@ void gaiaDisconnect() {
 void gaiaResetConnectionState() {
     StatusGuard guard(gaiaMutex);
     ++generation;
+    s_openingGen = 0;
+    s_discoveringGen = 0;
     if (s_connState == GAIA_CONN_SCANNING) {
         esp_bt_gap_cancel_discovery();
     }
@@ -1373,10 +1412,10 @@ uint8_t gaiaGetFailureCount() {
 }
 
 static bool startDiscovery() {
-    if (discovering) return false;
-    discovering = generation;
+    if (s_discoveringGen == generation) return false;
+    s_discoveringGen = generation;
     if (esp_spp_start_discovery(targetAddress) == ESP_OK) return true;
-    discovering = 0;
+    s_discoveringGen = 0;
     return false;
 }
 
@@ -1393,7 +1432,8 @@ void gaiaTick(uint32_t now) {
         return;
     }
 
-    if (!s_initLogged) {
+    SelfTestStatus stSt = stateSelfTestGetStatus();
+    if (!s_initLogged && (stSt != SelfTestStatus::RUNNING || stateSelfTestIsBtStepActive())) {
         s_initLogged = true;
         commsLog("info", "ESP SPP initialized successfully");
         if (QCC_BT_SPP_PIN[0] != '\0') {
@@ -1406,12 +1446,12 @@ void gaiaTick(uint32_t now) {
     }
 
     if (s_isConnected && s_connState == GAIA_CONN_CONNECTED) {
-        // After 3 seconds of stable SPP connection, step down Bluetooth TX power (-12 dBm to -9 dBm)
-        // so high-power RF bursts do not induce noise in the analog amplifier stages
+        // After 3 seconds of stable SPP connection, step down Bluetooth TX power (-9 dBm to -6 dBm)
+        // for clean amplifier audio while maintaining reliable SPP link stability.
         if (!s_lowPowerModeActive && s_connectedSinceMs > 0 && (now - s_connectedSinceMs >= 3000)) {
-            esp_bredr_tx_power_set(ESP_PWR_LVL_N12, ESP_PWR_LVL_N9);
+            esp_bredr_tx_power_set(ESP_PWR_LVL_N9, ESP_PWR_LVL_N6);
             s_lowPowerModeActive = true;
-            commsLog("info", "Bluetooth link stable — TX power lowered (-12..-9 dBm) for clean amplifier audio.");
+            commsLog("info", "Bluetooth link stable — TX power lowered (-9..-6 dBm) for clean amplifier audio.");
         }
         return;
     }
@@ -1420,7 +1460,6 @@ void gaiaTick(uint32_t now) {
         return;
     }
 
-    SelfTestStatus stSt = stateSelfTestGetStatus();
     if (stSt == SelfTestStatus::RUNNING) {
         if (!stateSelfTestIsBtStepActive() || !stateSelfTestIsBtConnectAllowed()) {
             return;
@@ -1524,13 +1563,16 @@ void gaiaTick(uint32_t now) {
             s_scanStartMs = now;
             s_stateTimerMs = now;
             s_connState = GAIA_CONN_CONNECTING;
-            char connMsg[80];
-            snprintf(connMsg, sizeof(connMsg), "Initiating SPP RFCOMM connection on SCN %d...", s_cachedScn);
+            esp_spp_sec_t secMode = (QCC_BT_SPP_PIN[0] != '\0' && s_useAuthSecurity)
+                                    ? ESP_SPP_SEC_AUTHENTICATE : ESP_SPP_SEC_NONE;
+            char connMsg[112];
+            snprintf(connMsg, sizeof(connMsg), "Initiating SPP RFCOMM connection on SCN %d (sec=%s)...",
+                     s_cachedScn, (secMode == ESP_SPP_SEC_AUTHENTICATE) ? "AUTH" : "NONE");
             commsLog("info", connMsg);
-            if (opening) { handleConnectionFailure(); return; }
-            opening = generation;
-            if (esp_spp_connect(ESP_SPP_SEC_NONE, ESP_SPP_ROLE_MASTER, s_cachedScn, targetAddress) != ESP_OK) {
-                opening = 0;
+            if (s_openingGen == generation) { handleConnectionFailure(); return; }
+            s_openingGen = generation;
+            if (esp_spp_connect(secMode, ESP_SPP_ROLE_MASTER, s_cachedScn, targetAddress) != ESP_OK) {
+                s_openingGen = 0;
                 handleConnectionFailure();
             }
         }

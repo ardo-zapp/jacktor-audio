@@ -28,7 +28,7 @@ bool powerBtMode();
 bool powerIsInitializing();
 uint32_t powerGetBtPowerOnMs();
 void powerNotifyBtConnected();
-void powerHardCycleBt();
+void powerHardCycleBt(const char* reason = "qcc_recovery");
 bool powerBtHardCycling();
 bool powerBtFailedPerm();
 void powerClearBtFailedPerm();

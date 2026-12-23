@@ -81,8 +81,45 @@ start_serial_bridge() {
 if [ ! -f /data/adb/ssh/no-autostart ] && ! pidof sshd >/dev/null 2>&1; then
     "$MODDIR/system/bin/opensshd.init" start >> "$LOG_FILE" 2>&1 || log "SSH startup failed"
 fi
+grant_panel_app_permissions() {
+    (
+        i=0
+        while [ "$i" -lt 30 ] && [ "$(getprop sys.boot_completed)" != "1" ]; do
+            sleep 1
+            i=$((i + 1))
+        done
+        PKG="com.jacktor.audiopanel"
+        LISTENER="${PKG}/${PKG}.service.MediaNotificationListenerService"
+        pm path "$PKG" >/dev/null 2>&1 || exit 0
+        for p in \
+            android.permission.POST_NOTIFICATIONS \
+            android.permission.READ_EXTERNAL_STORAGE \
+            android.permission.WRITE_EXTERNAL_STORAGE; do
+            pm grant "$PKG" "$p" >/dev/null 2>&1 || true
+        done
+        for op in \
+            SYSTEM_ALERT_WINDOW \
+            WRITE_SECURE_SETTINGS \
+            MANAGE_EXTERNAL_STORAGE \
+            REQUEST_INSTALL_PACKAGES \
+            RUN_IN_BACKGROUND \
+            RUN_ANY_IN_BACKGROUND; do
+            appops set "$PKG" "$op" allow >/dev/null 2>&1 || true
+        done
+        dumpsys deviceidle whitelist "+$PKG" >/dev/null 2>&1 || true
+        CURR="$(settings get secure enabled_notification_listeners 2>/dev/null)"
+        case "$CURR" in
+            *"$LISTENER"*) ;;
+            ""|"null") settings put secure enabled_notification_listeners "$LISTENER" >/dev/null 2>&1 || true ;;
+            *) settings put secure enabled_notification_listeners "${CURR}:${LISTENER}" >/dev/null 2>&1 || true ;;
+        esac
+        log "Granted default panel app permissions (Tier 1: Module)."
+    ) >/dev/null 2>&1 &
+}
+
 start_webui_server
 start_serial_bridge
+grant_panel_app_permissions
 
 # Background watchdog (generic USB keepalive, httpd, serial-bridge, UDP 42424 beacon)
 (
@@ -98,7 +135,7 @@ start_serial_bridge
         if ! pgrep -f "busybox httpd -p 80 " >/dev/null 2>&1; then
             start_webui_server
         fi
-        if ! pgrep -f "serial-bridge" >/dev/null 2>&1; then
+        if [ ! -f /tmp/jacktor_flashing.lock ] && [ ! -f /data/local/tmp/jacktor_flashing.lock ] && ! pgrep -f "serial-bridge" >/dev/null 2>&1; then
             start_serial_bridge
         fi
 

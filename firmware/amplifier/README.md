@@ -34,7 +34,7 @@ This directory contains the firmware source code for the dedicated Electronic Co
   - GPIO 4 controls the Bluetooth module. The runtime recovery routine monitors GPIO 5 and cycles GPIO 4 if the module drops out.
   - Step 5 allows up to 3.5 seconds for GPIO 5 to rise. A timeout or loss of readiness while connecting produces `E-04`.
   - Bluetooth target name, MAC, SCN, and optional SPP PIN (`QCC_BT_SPP_PIN`; set `""` if the QCC5125 does not require a PIN) are centralized in `include/config.h` and can be overridden via gitignored `include/config_local.h`.
-  - Dynamic TX power management: high RF power during pairing/handshake, automatically attenuated to low-noise power (-12 dBm to -9 dBm) after 3 seconds of connection stability to reduce analog interference.
+  - Dynamic TX power management: high RF power during pairing/handshake, automatically attenuated to low-noise power (-9 dBm to -6 dBm) after 3 seconds of connection stability to reduce analog interference while maintaining reliable SPP links.
 
 ---
 
@@ -73,7 +73,7 @@ Configured centrally in [`include/config.h`](include/config.h):
 ## 3. Communication Protocol (UART0 @ 921,600 bps)
 
 The ECU communicates asynchronously with the Android Control Panel strictly at **921,600 bps** using structured JSON telemetry:
-1. **`rt` (Real-Time Audio Frame, 20 Hz)**: Carries 8/16/24/32/64-band KissFFT magnitude arrays, stereo VU values, and active input mode.
+1. **`rt` (Real-Time Audio Frame, 12 Hz)**: Carries 8/16/24/32/64-band KissFFT magnitude arrays, stereo VU values, rounded telemetry values (`round1()`), and active input mode.
 2. **`hz1` (Diagnostic Frame, 1 FPS)**: Carries SMPS, Standby, Logic, and 5V rail voltages, heatsink temperatures (`heat_c`), relay states, sleep timers, and active error codes (`errors[]`).
 
 UART0 carries newline-delimited records. A command acknowledgement can report failure. Check `ack.ok` before updating controls. The `get_commands` response contains one category per frame with zero-based `index` and `total`. See [fault handling](../../docs/ERROR_CODES.md).

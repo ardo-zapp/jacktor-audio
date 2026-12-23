@@ -1,5 +1,6 @@
 package com.jacktor.audiopanel.ui.components
 
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -41,11 +42,11 @@ fun PanelButton(
     compact: Boolean = false, enabled: Boolean = true, onClick: () -> Unit
 ) {
     val shape = RoundedCornerShape(4.dp)
-    val color = if (enabled) IndustrialPrimary else IndustrialTextSecondary
+    val color = if (enabled) IndustrialPrimary else IndustrialTextPrimary.copy(alpha = 0.38f)
     Row(
         modifier.height(30.dp).clip(shape)
-            .background(if (active) SelectedSurface else Color.Transparent)
-            .border(1.dp, if (active) color else IndustrialSurfaceVariant, shape)
+            .background(if (active && enabled) SelectedSurface else Color.Transparent)
+            .border(1.dp, if (active && enabled) color else IndustrialSurfaceVariant, shape)
             .semantics { selected = active }
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = 8.dp),
@@ -53,6 +54,6 @@ fun PanelButton(
         horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally)
     ) {
         Icon(icon, if (compact) label else null, Modifier.size(16.dp), tint = color)
-        if (!compact) Text(label, color = color, fontFamily = JetBrainsMono, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+        if (!compact) Text(label, modifier = Modifier.basicMarquee(), color = color, fontFamily = JetBrainsMono, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
     }
 }

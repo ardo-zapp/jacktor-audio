@@ -43,6 +43,10 @@ kotlin {
             implementation(libs.lifecycle.viewmodel.compose)
         }
 
+        commonTest.dependencies {
+            implementation(kotlin("test"))
+        }
+
         androidMain.dependencies {
             implementation(libs.ktor.client.android)
             implementation(libs.androidx.core.ktx)

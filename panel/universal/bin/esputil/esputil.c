@@ -24,7 +24,14 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <termios.h>
+#include <time.h>
 #include <unistd.h>
+
+static int64_t monotonic_ms(void) {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (int64_t) ts.tv_sec * 1000LL + (ts.tv_nsec / 1000000LL);
+}
 
 enum { READY_STDIN = 1, READY_SERIAL = 2, READY_SOCK = 4 };
 //#define ALIGN(a, b) (((a) + (b) -1) / (b) * (b))
@@ -118,22 +125,31 @@ static void slip_send(const void *buf, size_t len,
 // Return size of the buffered packet when switching to serial mode, or 0
 static size_t slip_recv(unsigned char c, struct slip *slip) {
   size_t res = 0;
+  if (c == END) {
+    if (slip->mode && slip->len > 0) {
+      res = slip->len;
+      slip->len = 0;
+      slip->mode = 0;
+    } else {
+      // Opening END (or back-to-back END): stay/enter frame mode cleanly
+      slip->len = 0;
+      slip->mode = 1;
+    }
+    slip->prev = c;
+    return res;
+  }
   if (slip->mode) {
     if (slip->prev == ESC && c == ESC_END) {
       slip->buf[slip->len++] = END;
     } else if (slip->prev == ESC && c == ESC_ESC) {
       slip->buf[slip->len++] = ESC;
-    } else if (c == END) {
-      res = slip->len;
     } else if (c != ESC) {
       slip->buf[slip->len++] = c;
     }
     if (slip->len >= slip->size) slip->len = 0;  // Silent overflow
   }
   slip->prev = c;
-  // The "END" character flips the mode
-  if (c == END) slip->len = 0, slip->mode = !slip->mode;
-  return res;
+  return 0;
 }
 
 void signal_handler(int signo) {
@@ -186,6 +202,34 @@ static void dump(const char *label, const uint8_t *buf, size_t len) {
 static void uart_tx(unsigned char ch, void *arg) {
   int fd = *(int *) arg;
   if (write(fd, &ch, 1) != 1) fail("failed to write %d to fd %d\n", ch, fd);
+}
+
+struct txbuf {
+  int fd;
+  uint8_t data[256];
+  size_t len;
+};
+
+static void txbuf_flush(struct txbuf *tb) {
+  size_t sent = tb->len;
+  size_t off = 0;
+  while (off < tb->len) {
+    ssize_t n = write(tb->fd, tb->data + off, tb->len - off);
+    if (n < 0) {
+      if (errno == EINTR) continue;
+      fail("failed to write %zu bytes to fd %d: %s\n", tb->len - off, tb->fd, strerror(errno));
+    }
+    if (n == 0) fail("short write (0 bytes) to fd %d\n", tb->fd);
+    off += (size_t) n;
+  }
+  tb->len = 0;
+  if (sent >= 128) usleep(1500);
+}
+
+static void txbuf_put(unsigned char ch, void *arg) {
+  struct txbuf *tb = (struct txbuf *) arg;
+  tb->data[tb->len++] = ch;
+  if (tb->len == sizeof(tb->data)) txbuf_flush(tb);
 }
 
 static void usage(struct ctx *ctx) {
@@ -270,6 +314,18 @@ static void flushio(int fd) {
   tcflush(fd, TCIOFLUSH);
 }
 
+static void drain_serial(int fd, int ms) {
+  int64_t end = monotonic_ms() + ms;
+  uint8_t trash[512];
+  for (;;) {
+    int64_t rem = end - monotonic_ms();
+    if (rem <= 0) break;
+    if (!(iowait(fd, 0, (int) rem, false) & READY_SERIAL)) break;
+    if (read(fd, trash, sizeof(trash)) <= 0) break;
+  }
+  flushio(fd);
+}
+
 static void sleep_ms(int milliseconds) {
   usleep(milliseconds * 1000);
 }
@@ -320,6 +376,8 @@ static int open_serial(const char *name, int baud, bool verbose) {
     tio.c_oflag = 0;                     // output mode
     tio.c_lflag = 0;                     // local flags
     tio.c_cflag = CLOCAL | CREAD | CS8;  // control flags
+    tio.c_cc[VMIN] = 1;
+    tio.c_cc[VTIME] = 0;
     cfsetospeed(&tio, termios_baud(baud));
     cfsetispeed(&tio, termios_baud(baud));
     tcsetattr(fd, TCSANOW, &tio);
@@ -392,15 +450,34 @@ static int cmd(struct ctx *ctx, uint8_t op, void *buf, uint16_t len,
   memcpy(&tmp[4], &cs, 4);    // Checksum
   memcpy(&tmp[8], buf, len);  // Data
 
-  slip_send(tmp, 8 + len, uart_tx, &ctx->fd);        // Send command
+  struct txbuf tb = {.fd = ctx->fd, .len = 0};
+  // Reset SLIP state so stale bytes from prior telemetry do not corrupt parsing
+  ctx->slip.mode = 0;
+  ctx->slip.len = 0;
+  ctx->slip.prev = 0;
+  slip_send(tmp, 8 + len, txbuf_put, &tb);            // Send command buffered
+  txbuf_flush(&tb);
   if (ctx->verbose) dump(cmdstr(op), tmp, 8 + len);  // Hexdump if required
 
+  int64_t deadline = monotonic_ms() + (int64_t) timeout_ms;
   for (;;) {
     int i, n, ready, eofs, ecode;
-    ready = iowait(ctx->fd, ctx->sock, timeout_ms, false);  // Wait for data
+    int64_t rem = deadline - monotonic_ms();
+    if (rem <= 0) return 1;
+    ready = iowait(ctx->fd, ctx->sock, (int) rem, false);  // Wait for data
     if (!(ready & READY_SERIAL)) return 1;                  // Interrupted, fail
     n = read(ctx->fd, tmp, sizeof(tmp));             // Read from a device
-    if (n <= 0) fail("Serial line closed\n");        // Doh. Unplugged maybe?
+    if (n < 0) {
+      if (errno == EINTR || errno == EAGAIN) {
+        sleep_ms(1);
+        continue;
+      }
+      fail("Serial read error: %s\n", strerror(errno));
+    }
+    if (n == 0) {
+      sleep_ms(1);
+      continue;
+    }
     // if (ctx->verbose) dump("--RAW_RESPONSE:", tmp, n);
     for (i = 0; i < n; i++) {
       size_t r = slip_recv(tmp[i], &ctx->slip);  // Pass to SLIP state machine
@@ -449,6 +526,7 @@ static void chip_detect(struct ctx *ctx) {
 static bool chip_connect(struct ctx *ctx) {
   int i, j;
   for (j = 0; j < 8; j++) {
+    printf("Syncing ESP32 bootloader (attempt %d/8)...\n", j + 1);
     if (j < 4) {
       // Switch EN and IO0 in one CP210x request to avoid USB scheduling skew.
       set_dtr_rts(ctx->fd, false, false);
@@ -466,9 +544,8 @@ static bool chip_connect(struct ctx *ctx) {
     for (i = 0; i < 10; i++) {
       uint8_t data[36] = {7, 7, 0x12, 0x20};     // SYNC command
       memset(data + 4, 0x55, sizeof(data) - 4);  // Fill with 0x55
-      if (cmd(ctx, 8, data, sizeof(data), 0, 100) == 0) {
-        sleep_ms(50);
-        flushio(ctx->fd);  // Discard all data
+      if (cmd(ctx, 8, data, sizeof(data), 0, 150) == 0) {
+        drain_serial(ctx->fd, 80);
         chip_detect(ctx);
         return true;
       }
@@ -481,9 +558,8 @@ static bool chip_connect(struct ctx *ctx) {
       for (i = 0; i < 10; i++) {
         uint8_t data[36] = {7, 7, 0x12, 0x20};
         memset(data + 4, 0x55, sizeof(data) - 4);
-        if (cmd(ctx, 8, data, sizeof(data), 0, 100) == 0) {
-          sleep_ms(50);
-          flushio(ctx->fd);
+        if (cmd(ctx, 8, data, sizeof(data), 0, 150) == 0) {
+          drain_serial(ctx->fd, 80);
           chip_detect(ctx);
           return true;
         }
@@ -590,9 +666,23 @@ static void spiattach(struct ctx *ctx) {
     d3[0] = a | (b << 6) | (c << 12) | (d << 18) | (e << 24);
     // printf("-----> %u,%u,%u,%u,%u -> %x\n", a, b, c, d, e, pins);
   }
-  if (cmd(ctx, 13, d3, sizeof(d3), 0, 250)) fail("SPI_ATTACH failed\n");
+  int rc = 1;
+  for (int attempt = 0; attempt < 3; attempt++) {
+    rc = cmd(ctx, 13, d3, sizeof(d3), 0, 500);
+    if (rc == 0) break;
+    sleep_ms(50);
+    flushio(ctx->fd);
+  }
+  if (rc != 0) fail("SPI_ATTACH failed\n");
   // flash_id, flash size, block_size, sector_size, page_size, status_mask
-  if (cmd(ctx, 11, d4, sizeof(d4), 0, 250)) fail("SPI_SET_PARAMS failed\n");
+  rc = 1;
+  for (int attempt = 0; attempt < 3; attempt++) {
+    rc = cmd(ctx, 11, d4, sizeof(d4), 0, 500);
+    if (rc == 0) break;
+    sleep_ms(50);
+    flushio(ctx->fd);
+  }
+  if (rc != 0) fail("SPI_SET_PARAMS failed\n");
 }
 
 static void readflash(struct ctx *ctx, const char **args) {
@@ -708,11 +798,57 @@ static int has_suffix(const char *word, const char *suffix) {
          strcasecmp(&word[word_len - suffix_len], suffix) == 0;
 }
 
+static void verifybin(struct ctx *ctx, uint16_t flash_params,
+                      uint32_t flash_offset, const char *path,
+                      FILE *fp, int size) {
+  if (ctx->chip.id == CHIP_ID_ESP8266 || size <= 0) return;
+  uint32_t offsets[3];
+  int nchecks = 0;
+  offsets[nchecks++] = 0;
+  if (size > 128) offsets[nchecks++] = (uint32_t) ((size / 2) & ~3);
+  if (size > 64) offsets[nchecks++] = (uint32_t) ((size - 64) & ~3);
+
+  uint8_t expected[64];
+  for (int i = 0; i < nchecks; i++) {
+    uint32_t off = offsets[i];
+    uint32_t chunk = (size - (int) off >= 64) ? 64 : (uint32_t) (size - (int) off);
+    if (fseek(fp, (long) off, SEEK_SET) != 0 ||
+        fread(expected, 1, chunk, fp) != chunk) {
+      fail("Flash verification failed: cannot read %s @ %#x\n", path, off);
+    }
+    if (off == 0 && flash_offset == ctx->chip.bla) {
+      if (flash_params != 0 && chunk >= 4) {
+        expected[2] = (uint8_t) ((flash_params >> 8) & 255);
+        expected[3] = (uint8_t) (flash_params & 255);
+      }
+      if (ctx->chip.id == CHIP_ID_ESP32_C3_ECO3 && chunk > 12) expected[12] = 5;
+      if (ctx->chip.id == CHIP_ID_ESP32_C3_ECO_1_2 && chunk > 12) expected[12] = 5;
+      if (ctx->chip.id == CHIP_ID_ESP32_S2 && chunk > 12) {
+        expected[8] = 0;
+        expected[12] = 2;
+      }
+    }
+    uint32_t d[] = {flash_offset + off, chunk};
+    int rc = 1;
+    for (int attempt = 0; attempt < 3; attempt++) {
+      rc = cmd(ctx, 14, d, sizeof(d), 0, 2000);
+      if (rc == 0) break;
+      sleep_ms(30);
+      flushio(ctx->fd);
+    }
+    if (rc != 0) fail("Flash verification failed: read error in %s @ %#x\n", path, flash_offset + off);
+    if (memcmp(expected, &ctx->slip.buf[8], chunk) != 0) {
+      fail("Flash verification failed: mismatch in %s @ %#x\n", path, flash_offset + off);
+    }
+  }
+  printf("Verified %s, %d bytes @ %#x [OK]\n", path, size, flash_offset);
+}
+
 static void flashbin(struct ctx *ctx, uint16_t flash_params,
                      uint32_t flash_offset, const char *path) {
   FILE *fp = fopen(path, "rb");
-  int i, n, size, seq = 0, total_read = 0;
-  uint32_t block_size = 4096, hs = 16, encrypted = 0, cs, tmp;
+  int n, size, seq = 0, total_read = 0, last_pct = -1;
+  uint32_t block_size = 1024, hs = 16, encrypted = 0, cs, tmp;
   uint8_t buf[16 + 4096];  // First 16 bytes are for serial cmd
 
   if (fp == NULL) fail("Cannot open %s: %s\n", path, strerror(errno));
@@ -722,7 +858,7 @@ static void flashbin(struct ctx *ctx, uint16_t flash_params,
 
   memset(buf, 0, hs);  // Clear them
 
-  printf("Erasing %d bytes @ %#x", size, flash_offset);
+  printf("Erasing %d bytes @ %#x\n", size, flash_offset);
   fflush(stdout);
 
   {
@@ -737,7 +873,15 @@ static void flashbin(struct ctx *ctx, uint16_t flash_params,
         ctx->chip.id == CHIP_ID_ESP32_C3_ECO_1_2 ||
         ctx->chip.id == CHIP_ID_ESP32_C3_ECO3)
       d1size += 4;
-    if (cmd(ctx, 2, d1, d1size, 0, 15000)) fail("\nerase failed\n");
+    int erase_timeout = (size < 65536) ? 5000 : 15000;
+    int rc = 1;
+    for (int attempt = 0; attempt < 3; attempt++) {
+      rc = cmd(ctx, 2, d1, d1size, 0, erase_timeout);
+      if (rc == 0) break;
+      sleep_ms(100);
+      flushio(ctx->fd);
+    }
+    if (rc != 0) fail("\nerase failed\n");
   }
 
   // Read from file into a buffer, but skip initial 16 bytes
@@ -745,10 +889,12 @@ static void flashbin(struct ctx *ctx, uint16_t flash_params,
     if (n > size - total_read) fail("File grew during flash\n");
     total_read += n;
     int oft = ftell(fp);
-    for (i = 0; i < 100; i++) putchar('\b');
-    printf("Writing %s, %d/%d bytes @ 0x%x (%d%%)", path, n, size,
-           flash_offset + oft - n, oft * 100 / size);
-    fflush(stdout);
+    int pct = size > 0 ? (oft * 100 / size) : 100;
+    if (pct != last_pct || oft == size) {
+      printf("Writing %s, %d/%d bytes @ 0x%x (%d%%)\n", path, oft, size,
+             flash_offset + oft - n, pct);
+      last_pct = pct;
+    }
 
     // Embed flash params into a bootloader image
     if (seq == 0 && flash_offset == ctx->chip.bla) {
@@ -766,21 +912,24 @@ static void flashbin(struct ctx *ctx, uint16_t flash_params,
       }
     }
 
-    // Align buffer to block_size and pad with 0xff
-    // memset(buf + hs + n, 255, sizeof(buf) - hs - n);
-    // n = ALIGN(n, block_size);
-
-    // Flash write
+    // Flash write with up to 3 retries on transient serial errors/timeouts
     tmp = n, memcpy(&buf[0], &tmp, 4);      // Set buffer size
     tmp = seq++, memcpy(&buf[4], &tmp, 4);  // Set sequence number
     cs = checksum(buf + hs, n);
-    if (cmd(ctx, 3, buf, (uint16_t) (hs + n), cs, 1500))
-      fail("flash_data failed\n");
+    int rc = 1;
+    for (int attempt = 0; attempt < 3; attempt++) {
+      rc = cmd(ctx, 3, buf, (uint16_t) (hs + n), cs, 2000);
+      if (rc == 0) break;
+      fprintf(stderr, "flash_data seq=%d retry %d/3 (rc=%d)\n", seq - 1, attempt + 1, rc);
+      sleep_ms(25);
+      flushio(ctx->fd);
+    }
+    if (rc != 0) fail("flash_data failed\n");
   }
 
-  for (i = 0; i < 100; i++) printf("\b \b");
   if (ferror(fp) || total_read != size) fail("Incomplete flash input: %s\n", path);
   printf("Written %s, %d bytes @ %#x\n", path, size, flash_offset);
+  verifybin(ctx, flash_params, flash_offset, path, fp, size);
   fclose(fp);
 }
 
@@ -800,8 +949,15 @@ static void flash(struct ctx *ctx, const char **args) {
   if (ctx->fpar != NULL) flash_params = (uint16_t) strtoul(ctx->fpar, NULL, 0);
   if (atoi(ctx->baud) > 115200) {
     uint32_t data[] = {atoi(ctx->baud), 0};
-    if (cmd(ctx, 15, data, sizeof(data), 0, 50)) fail("SET_BAUD failed\n");
+    int rc = 1;
+    for (int attempt = 0; attempt < 3; attempt++) {
+      rc = cmd(ctx, 15, data, sizeof(data), 0, 500);
+      if (rc == 0) break;
+      drain_serial(ctx->fd, 40);
+    }
+    if (rc != 0) fail("SET_BAUD failed\n");
     change_baud(ctx->fd, atoi(ctx->baud), ctx->verbose);
+    drain_serial(ctx->fd, 80);
   }
 
   // For non-ESP8266, SPI attach is mandatory
@@ -1023,6 +1179,8 @@ static int open_udp_socket(const char *portspec) {
 }
 
 int main(int argc, const char **argv) {
+  setvbuf(stdout, NULL, _IONBF, 0);
+  setvbuf(stderr, NULL, _IONBF, 0);
   const char *temp_dir = getenv("TMP_DIR");   // Temp dir for unhex
   const char *udp_port = getenv("UDP_PORT");  // Listening UDP port
   const char **command = NULL;                // Command to perform

@@ -16,18 +16,26 @@
 #include <cstring>
 
 static void handleRtcSync(uint32_t targetEpoch) {
+  // Reject implausible timestamps before 2026-01-01 00:00:00
+  if (targetEpoch < 1767225600U) {
+    sendAckErr("rtc_set_epoch", "invalid_epoch");
+    return;
+  }
   uint32_t currentEpoch = 0;
   if (!sensorsGetUnixTime(currentEpoch)) {
     sendLogErrorReason("rtc_sync_failed", "rtc_unavailable");
+    sendAckErr("rtc_set_epoch", "rtc_unavailable");
     return;
   }
   int32_t offset = (int32_t)((int64_t)targetEpoch - (int64_t)currentEpoch);
   if (!sensorsSetUnixTime(targetEpoch)) {
     sendLogErrorReason("rtc_sync_failed", "rtc_set_fail");
+    sendAckErr("rtc_set_epoch", "rtc_set_fail");
     return;
   }
   stateSetLastRtcSync(targetEpoch);
   sendLogInfoOffset(offset);
+  sendAckOkInt("rtc_set_epoch", offset, false);
   forceTel = true;
 }
 

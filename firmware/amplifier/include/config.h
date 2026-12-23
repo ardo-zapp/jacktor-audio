@@ -68,7 +68,7 @@
 #define WS_GAIN_DAMPEN                2
 
 #define TELEM_REALTIME_ENABLE         1
-#define TELEM_HZ_REALTIME             20
+#define TELEM_HZ_REALTIME             12
 #define TELEM_SLOW_HZ                 1
 
 #define BTN_POWER_PIN                13      // main power button (input), active LOW

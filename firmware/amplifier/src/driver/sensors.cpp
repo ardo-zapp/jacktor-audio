@@ -292,6 +292,10 @@ static bool ds3231Init() {
       rtc_desc_valid = false;
       return false;
   }
+  bool osf = false;
+  if (ds3231_get_oscillator_stop_flag(&rtc_dev, &osf) == ESP_OK && osf) {
+      commsLog("warn", "ds3231_oscillator_stopped_time_invalid");
+  }
   return true;
 }
 
@@ -326,7 +330,9 @@ static bool ds3231SetTime(uint8_t sec, uint8_t min, uint8_t hour, uint8_t day, u
   struct tm t = {};
   t.tm_sec = sec; t.tm_min = min; t.tm_hour = hour;
   t.tm_mday = day; t.tm_mon = month - 1; t.tm_year = year >= 1900 ? year - 1900 : year;
-  return ds3231_set_time(&rtc_dev, &t) == ESP_OK;
+  if (ds3231_set_time(&rtc_dev, &t) != ESP_OK) return false;
+  ds3231_clear_oscillator_stop_flag(&rtc_dev);
+  return true;
 }
 
 static void syncSystemTimeFromRtc() {
@@ -777,7 +783,7 @@ float sensorsGetRtcTempC() {
   return rtcTempC;
 }
 
-// 100% non-blocking runtime getters reading ESP-IDF synchronized system time
+// 100% non-blocking runtime getters reading ESP-IDF synchronized wall-clock time
 bool sensorsGetTimeISO(char* out, size_t n) {
   if (!out || n == 0) return false;
   time_t now_sec = (s_sqwEpoch > 0) ? s_sqwEpoch : 0;
@@ -785,8 +791,8 @@ bool sensorsGetTimeISO(char* out, size_t n) {
     time(&now_sec);
   }
   struct tm t;
-  localtime_r(&now_sec, &t);
-  snprintf(out, n, "%04d-%02d-%02dT%02d:%02d:%02dZ",
+  gmtime_r(&now_sec, &t);
+  snprintf(out, n, "%04d-%02d-%02dT%02d:%02d:%02d",
            t.tm_year + 1900, t.tm_mon + 1, t.tm_mday,
            t.tm_hour, t.tm_min, t.tm_sec);
   return true;
@@ -840,7 +846,7 @@ bool sensorsGetRtcTime(uint8_t& hours, uint8_t& minutes) {
     time(&now_sec);
   }
   struct tm t;
-  localtime_r(&now_sec, &t);
+  gmtime_r(&now_sec, &t);
   hours = (uint8_t)t.tm_hour;
   minutes = (uint8_t)t.tm_min;
   return true;

@@ -140,6 +140,7 @@ static inline void stateSetupReset() { stateSelfTestReset(); }
 SelfTestStatus stateSelfTestGetStatus();
 uint8_t        stateSelfTestGetCurrentStep();
 bool           stateSelfTestIsBtStepActive();
+bool           stateSelfTestIsBtPrewarmAllowed();
 bool           stateSelfTestIsBtConnectAllowed();
 void           stateSelfTestAcknowledge(); // called after sending report to reset to IDLE
 uint16_t       stateSelfTestGetFanDutyOverride(); // returns 0-1023 if testing fan, or >1023 if not overriding

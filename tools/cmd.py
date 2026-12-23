@@ -2913,7 +2913,7 @@ class JacktorHybridMonitor:
                                 self._update_step3_log_line(v)
                         except Exception:
                             pass
-                if step == 6 and status == "PASS":
+                if step == 5 and status == "PASS":
                     self.status["qcc_pwr"] = "Active"
                     self.header_dirty = True
 
@@ -3801,7 +3801,8 @@ class JacktorHybridMonitor:
 
         elif action == "rtc-sync":
             import time as time_module
-            epoch = int(time_module.time()) + (7 * 3600)
+            tz_offset = int(datetime.now().astimezone().utcoffset().total_seconds())
+            epoch = int(time_module.time()) + tz_offset
             self.send_command({"rtc_set_epoch": epoch})
             local_time = datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
             self.log_print(f"Sync RTC: {local_time}")
